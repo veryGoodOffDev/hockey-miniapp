@@ -5371,3 +5371,40 @@ button.rsvpRoster__player { cursor: pointer; }
 .teamPostFormat label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
 .teamPostFormat select { width: 100%; min-width: 0; }
 .teamPostFormat p { margin: 8px 0 0; color: var(--tg-hint); font-size: 11px; line-height: 1.5; }
+
+.puckKitBadge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 1px solid #53667c;
+  border-radius: 999px;
+  background: #223247;
+  color: #e0edfc;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.puckKitBadge--reserve {
+  border-color: #62727a;
+  background: #303e47;
+}
+.puckKitBadge__puck {
+  width: 9px;
+  height: 6px;
+  border: 1px solid #aebdd0;
+  border-bottom-width: 2px;
+  border-radius: 50%;
+  background: #141d29;
+}
+
+.playerGameActions .playerGameActions__puckButton {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+  text-align: left;
+}

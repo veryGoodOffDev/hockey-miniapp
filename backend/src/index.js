@@ -1,3 +1,4 @@
+import { formatGameReminder, loadReminderPlayers, syncGameReminders } from "./gameReminder.js";
 import { parseGameDuration, gameEndSql } from "./gameDuration.js";
 import { createMatchAwardHandler } from "./matchAward.js";
 import { clipW, padRightW } from "./teamPosts/format.js";
@@ -782,9 +783,9 @@ function publicBaseUrl() {
   return ""; // если пусто — просто вернём токен, а ссылку соберёшь руками
 }
 
-async function getTokenRowForUpdate(token) {
+async function getTokenRowForUpdate(tx, token) {
   // token row + game + player, под транзакцией (FOR UPDATE на token)
-  const r = await q(
+  const r = await tx(
     `
     SELECT
       t.*,
@@ -1204,6 +1205,24 @@ async function syncPostgameCounter(gameId) {
 }
 
 
+const reminderSyncTimers = new Map();
+
+function scheduleReminderSync(gameId) {
+  const id = String(gameId);
+  if (reminderSyncTimers.has(id)) return;
+  reminderSyncTimers.set(id, setTimeout(async () => {
+    reminderSyncTimers.delete(id);
+    try {
+      await syncGameReminders(id, {
+        withTransaction, telegram: bot.api, formatWhen: formatWhenForGame,
+        isMissing: tgMessageMissing, errorText: tgErrText,
+      });
+    } catch (error) {
+      console.error("[reminders] roster sync failed:", tgErrText(error));
+    }
+  }, 300));
+}
+
 async function getNextScheduledGame() {
   const gr = await q(
     `SELECT * FROM games
@@ -1224,19 +1243,11 @@ async function sendRsvpReminder(chatId) {
     return { ok: true, reason: "no_game" };
   }
 
-  const tz = process.env.TZ_NAME || "Europe/Moscow";
-  const when = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: tz,
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(game.starts_at));
+  const when = formatWhenForGame(game.starts_at);
 
-  const text = `🏒 Напоминание: отметься на игру!
-
-📅 ${when}
-📍 ${game.location || "—"}
-
-Открыть мини-приложение для отметок:`;
+  const text = formatGameReminder({
+    when, location: game.location, players: await loadReminderPlayers(q, game.id),
+  });
 
   const botUsername = process.env.BOT_USERNAME || "HockeyLineupBot";
   const deepLink = `https://t.me/${botUsername}?startapp=${encodeURIComponent(String(game.id))}`;
@@ -1267,6 +1278,7 @@ async function sendRsvpReminder(chatId) {
     meta: { game_id: game.id, type: "auto_reminder" },
   });
 
+  scheduleReminderSync(game.id);
   return { ok: true, game_id: game.id, pinned: true };
 }
 
@@ -1361,6 +1373,7 @@ function buildTeamsMeta(teamA, teamB) {
 async function syncTeamsAfterRsvpChange(gid, tgId) {
   if (!Number.isFinite(Number(gid)) || !Number.isFinite(Number(tgId))) return;
 
+  scheduleReminderSync(gid);
   const tr = await q(`SELECT team_a, team_b FROM teams WHERE game_id=$1`, [gid]);
   const row = tr.rows?.[0];
   if (!row) return;
@@ -4148,7 +4161,9 @@ const vote_open = !!startsMs && startsMs < nowMs && nowMs < (startsMs + VOTE_HOU
     console.error("[previous match award] lookup failed:", error?.message);
     return null;
   });
-  const [rr, tr, previousAward] = await Promise.all([rrPromise, teamsPromise, previousAwardPromise]);
+  const [rr, tr, previousAward, puckKitHolders] = await Promise.all([
+    rrPromise, teamsPromise, previousAwardPromise, loadPuckKitHolders(),
+  ]);
   const teams = tr.rows[0] || null;
 
 
@@ -4197,7 +4212,7 @@ try {
 // отдаём расширенный game
 res.json({
   ok: true,
-  game: { ...game, previous_game_award: previousAward, autoNoAt: game.auto_no_at, gameStartAt: game.starts_at },
+  game: { ...game, previous_game_award: previousAward, puck_kit_holders: puckKitHolders, autoNoAt: game.auto_no_at, gameStartAt: game.starts_at },
   rsvps: rr.rows.map((row) => ({ ...row, autoNo: row.auto_no })),
   teams,
   vote_open,
@@ -5765,12 +5780,9 @@ app.post("/api/internal/reminders/run", async (req, res) => {
     for (const row of due) {
       const when = formatWhenForGame(row.starts_at);
 
-      const text = `🏒 Напоминание: отметься на игру!
-
-📅 ${when}
-📍 ${row.location || "—"}
-
-Открыть мини-приложение для отметок:`;
+      const text = formatGameReminder({
+        when, location: row.location, players: await loadReminderPlayers(q, row.game_id),
+      });
 
       const deepLink = `https://t.me/${botUsername}?startapp=${encodeURIComponent(String(row.game_id))}`;
       const kb = buildReminderKeyboard({ deepLink });
@@ -5827,6 +5839,7 @@ app.post("/api/internal/reminders/run", async (req, res) => {
         [row.reminder_id, sent.message_id]
       );
 
+      scheduleReminderSync(row.game_id);
       sentCount += 1;
     }
 
@@ -6342,71 +6355,44 @@ app.post("/api/public/rsvp", async (req, res) => {
   }
 
   try {
-    await q("BEGIN");
+    const result = await withTransaction(async (tx) => {
+      const row = await getTokenRowForUpdate(tx, token);
+      if (!row) return { code: 404, reason: "token_not_found" };
 
-    const row = await getTokenRowForUpdate(token);
-    if (!row) {
-      await q("ROLLBACK");
-      return res.status(404).json({ ok: false, reason: "token_not_found" });
-    }
+      const now = Date.now();
+      if (row.expires_at && new Date(row.expires_at).getTime() <= now) {
+        return { code: 410, reason: "token_expired" };
+      }
+      if (row.max_uses > 0 && row.used_count >= row.max_uses) {
+        return { code: 429, reason: "token_used_up" };
+      }
+      if (row.disabled) return { code: 410, reason: "player_disabled" };
+      if (row.game_status === "cancelled") return { code: 403, reason: "game_cancelled" };
+      if (!row.starts_at) return { code: 404, reason: "game_not_found" };
+      if (new Date(row.starts_at).getTime() < now) return { code: 403, reason: "game_closed" };
 
-    const now = Date.now();
-    if (row.expires_at && new Date(row.expires_at).getTime() <= now) {
-      await q("ROLLBACK");
-      return res.status(410).json({ ok: false, reason: "token_expired" });
-    }
-    if (row.max_uses > 0 && row.used_count >= row.max_uses) {
-      await q("ROLLBACK");
-      return res.status(429).json({ ok: false, reason: "token_used_up" });
-    }
-    if (row.disabled) {
-      await q("ROLLBACK");
-      return res.status(410).json({ ok: false, reason: "player_disabled" });
-    }
-    if (row.game_status === "cancelled") {
-      await q("ROLLBACK");
-      return res.status(403).json({ ok: false, reason: "game_cancelled" });
-    }
-
-    // закрываем после начала игры (как у обычных игроков)
-    const startsAt = row.starts_at ? new Date(row.starts_at) : null;
-    if (!startsAt) {
-      await q("ROLLBACK");
-      return res.status(404).json({ ok: false, reason: "game_not_found" });
-    }
-    if (startsAt < new Date()) {
-      await q("ROLLBACK");
-      return res.status(403).json({ ok: false, reason: "game_closed" });
-    }
-
-    // maybe = сбросить
-    if (status === "maybe") {
-      await q(`DELETE FROM rsvps WHERE game_id=$1 AND tg_id=$2`, [row.game_id, row.tg_id]);
-    } else {
-      await q(
-        `INSERT INTO rsvps(game_id, tg_id, status)
-         VALUES($1,$2,$3)
-         ON CONFLICT(game_id, tg_id)
-         DO UPDATE SET status=EXCLUDED.status, auto_no=FALSE, updated_at=NOW()`,
-        [row.game_id, row.tg_id, status]
+      if (status === "maybe") {
+        await tx("DELETE FROM rsvps WHERE game_id=$1 AND tg_id=$2", [row.game_id, row.tg_id]);
+      } else {
+        await tx(
+          `INSERT INTO rsvps(game_id, tg_id, status)
+           VALUES($1,$2,$3)
+           ON CONFLICT(game_id, tg_id)
+           DO UPDATE SET status=EXCLUDED.status, auto_no=FALSE, updated_at=NOW()`,
+          [row.game_id, row.tg_id, status],
+        );
+      }
+      await tx(
+        `UPDATE rsvp_tokens SET used_count=used_count+1, last_used_at=NOW()
+         WHERE token=$1`,
+        [token],
       );
-    }
-
-    // учитываем использование токена
-    await q(
-      `UPDATE rsvp_tokens
-       SET used_count = used_count + 1,
-           last_used_at = NOW()
-       WHERE token=$1`,
-      [token]
-    );
-
-    await q("COMMIT");
+      return { gameId: row.game_id };
+    });
+    if (result.reason) return res.status(result.code).json({ ok: false, reason: result.reason });
+    scheduleReminderSync(result.gameId);
     res.json({ ok: true });
   } catch (e) {
-    try {
-      await q("ROLLBACK");
-    } catch {}
     console.error("public rsvp failed:", e);
     res.status(500).json({ ok: false, reason: "server_error" });
   }
@@ -7052,6 +7038,46 @@ app.post("/api/best-player/vote", async (req, res) => {
   );
 
   res.json({ ok: true });
+});
+
+async function loadPuckKitHolders() {
+  const { rows } = await q(`
+    SELECT h.kit, h.tg_id, COALESCE(NULLIF(BTRIM(p.display_name), ''),
+      NULLIF(BTRIM(p.first_name), ''), NULLIF(BTRIM(p.username), ''), p.tg_id::text) AS name
+    FROM puck_kit_holders h JOIN players p ON p.tg_id=h.tg_id
+    ORDER BY h.kit
+  `);
+  return rows;
+}
+
+app.post("/api/admin/players/:tg_id/puck-kit", async (req, res) => {
+  const user = req.webappUser || requireWebAppAuth(req, res);
+  if (!user || !(await requireGroupMember(req, res, user))) return;
+  if (!(await requireAdminAsync(req, res, user))) return;
+
+  const tgId = Number(req.params.tg_id);
+  const { kit, remove = false } = req.body || {};
+  if (!Number.isSafeInteger(tgId) || !["main", "reserve"].includes(kit) || typeof remove !== "boolean") {
+    return res.status(400).json({ ok: false, reason: "bad_puck_kit_assignment" });
+  }
+  try {
+    if (remove) {
+      await q("DELETE FROM puck_kit_holders WHERE kit=$1 AND tg_id=$2", [kit, tgId]);
+    } else {
+      const result = await q(
+        `INSERT INTO puck_kit_holders(kit, tg_id)
+         SELECT $1, tg_id FROM players
+         WHERE tg_id=$2 AND disabled=FALSE AND player_kind IN ('tg', 'manual', 'web')
+         ON CONFLICT (kit) DO UPDATE SET tg_id=EXCLUDED.tg_id`,
+        [kit, tgId],
+      );
+      if (!result.rowCount) return res.status(400).json({ ok: false, reason: "bad_candidate" });
+    }
+    res.json({ ok: true, puck_kit_holders: await loadPuckKitHolders() });
+  } catch (error) {
+    console.error("[puck kit] assignment failed:", error?.message);
+    res.status(500).json({ ok: false, reason: "server_error" });
+  }
 });
 
 app.post("/api/admin/games/:id/best-player", createMatchAwardHandler({

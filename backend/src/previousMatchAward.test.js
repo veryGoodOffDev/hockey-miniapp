@@ -5,7 +5,7 @@ import { ensureGameDurationSchema } from "./gameDuration.js";
 import { getPreviousMatchAward } from "./previousMatchAward.js";
 
 test(
-  "PostgreSQL: trophy belongs only to the next actual match, never skips an unawarded match or jumps from the latest holder",
+  "PostgreSQL: trophy stays with the most recent eligible winner across unawarded matches",
   { skip: !process.env.RSVP_TEST_DATABASE_URL },
   async () => {
     const url = new URL(process.env.RSVP_TEST_DATABASE_URL);
@@ -30,13 +30,17 @@ test(
       assert.equal(await getPreviousMatchAward(q, 10), null);
       assert.equal(await getPreviousMatchAward(q, 999), null);
       assert.equal((await getPreviousMatchAward(q, 20)).name, "Алиса");
-      assert.equal(await getPreviousMatchAward(q, 30), null); // Do not reach past the unawarded game 20.
+      assert.equal((await getPreviousMatchAward(q, 20)).next_player_not_selected, true);
+      const carried = await getPreviousMatchAward(q, 30);
+      assert.equal(carried.name, "Алиса");
+      assert.equal(carried.next_player_not_selected, true);
       await q("UPDATE games SET best_player_tg_id=2 WHERE id=20");
       assert.equal(Number((await getPreviousMatchAward(q, 30)).game_id), 20);
       assert.equal((await getPreviousMatchAward(q, 30)).name, "Борис");
-      assert.equal(await getPreviousMatchAward(q, 40), null); // Only the immediate next game.
+      assert.equal((await getPreviousMatchAward(q, 30)).next_player_not_selected, false);
+      assert.equal((await getPreviousMatchAward(q, 40)).name, "Борис");
       await q("UPDATE games SET best_player_tg_id=1 WHERE id=30");
-      assert.equal(await getPreviousMatchAward(q, 40), null); // Future predecessor cannot supply a trophy.
+      assert.equal((await getPreviousMatchAward(q, 40)).name, "Борис"); // Future winner is ineligible.
       await q(
         "INSERT INTO games(id,starts_at,status,best_player_tg_id) VALUES(25,NOW()-INTERVAL '3 days','cancelled',1)",
       );
@@ -57,7 +61,9 @@ test(
       await q("DELETE FROM players WHERE tg_id=2");
       assert.equal((await getPreviousMatchAward(q, 30)).name, "2");
       await q("UPDATE games SET best_player_tg_id=NULL WHERE id=6");
-      assert.equal(await getPreviousMatchAward(q, 30), null); // Cancellation clears the reminder too.
+      assert.equal(await getPreviousMatchAward(q, 30), null); // The current game already has a winner.
+      await q("UPDATE games SET best_player_tg_id=NULL WHERE id=30");
+      assert.equal(Number((await getPreviousMatchAward(q, 30)).game_id), 5);
     } finally {
       if (created)
         await client.query("DROP SCHEMA previous_award_fixture CASCADE");

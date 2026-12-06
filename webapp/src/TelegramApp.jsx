@@ -7,6 +7,7 @@ import { teamPostError, teamPostSuccess } from "./teamPostFeedback.js";
 import useRsvpView from "./useRsvpView.js";
 import RsvpViewToggle from "./RsvpViewToggle.jsx";
 import MatchAwardBadge from "./MatchAwardBadge.jsx";
+import PuckKitBadge, { PUCK_KITS } from "./PuckKitBadge.jsx";
 import { describeConnectionError } from "./connectionError.js";
 import SheepReminder from "./SheepReminder.jsx";
 import GameDetailTop, { GameDetailNav } from "./GameDetailTop.jsx";
@@ -2130,6 +2131,24 @@ async function setGamePosOverride(player, nextPos /* 'F'|'D'|'G' */) {
   );
 }
   
+async function updatePuckKit(player, kit, holder) {
+  if (opBusy || !isAdmin || player?.tg_id == null) return;
+  const gameId = game?.id;
+  const remove = holder != null && String(holder.tg_id) === String(player.tg_id);
+  const saved = await runOp("Сохраняю держателя шайб…", async () => {
+    const response = await apiPost(`/api/admin/players/${player.tg_id}/puck-kit`, { kit, remove });
+    if (!response?.ok || !Array.isArray(response.puck_kit_holders)) {
+      throw new Error("puck_kit_not_saved");
+    }
+    setGame((current) => current && { ...current, puck_kit_holders: response.puck_kit_holders });
+  }, {
+    successText: remove ? "Назначение снято" : "Держатель шайб сохранён",
+    errorText: "❌ Не удалось сохранить держателя шайб",
+    sync: { gameId, refreshGame: true },
+  });
+  if (saved) setPosPopup(null);
+}
+
 async function giveMatchAward(player, { remove = false } = {}) {
   if (
     !isAdmin ||
@@ -3202,7 +3221,8 @@ function openYandexRoute(lat, lon) {
   }
   const gamesFailure = gamesError ? describeConnectionError(gamesError) : null;
   const curPos = String(posPopup?.position || posPopup?.profile_position || "F").toUpperCase();
-  const canGiveMatchAward = !!game?.id && game.status !== "cancelled" && gameFlags(game).isFinished;
+  const puckKitHolders = game?.puck_kit_holders ?? [];
+  const canGiveMatchAward = posPopup?.status === "yes" && !!game?.id && game.status !== "cancelled" && gameFlags(game).isFinished;
   const popupHasAward = game?.best_player_tg_id != null && String(game.best_player_tg_id) === String(posPopup?.tg_id);
   return (
     <div ref={gamesPullRef} className="container appShell">
@@ -3517,8 +3537,13 @@ function openYandexRoute(lat, lon) {
                         <MatchAwardBadge /><span>Топ игрок матча: <strong>{game.best_player_name || `Игрок #${game.best_player_tg_id}`}</strong></span>
                       </div>}
                       {game.previous_game_award?.tg_id != null && !rsvps.some(p => String(p.tg_id) === String(game.previous_game_award.tg_id)) && <div className="matchAwardArchive matchAwardArchive--previous">
-                        <MatchAwardBadge previous decorative /><span><strong>{game.previous_game_award.name}</strong> · в прошлой игре</span>
+                        <MatchAwardBadge previous decorative /><span><strong>{game.previous_game_award.name}</strong> · {game.previous_game_award.next_player_not_selected ? "Следующий игрок не выбран" : "в прошлой игре"}</span>
                       </div>}
+                      {puckKitHolders.filter(({ tg_id }) => !rsvps.some(p => String(p.tg_id) === String(tg_id))).map(({ kit, name }) => (
+                        <div key={kit} className="matchAwardArchive">
+                          <PuckKitBadge kit={kit} /><strong>{name}</strong>
+                        </div>
+                      ))}
                       <div className="small">Отметки:</div>
                       <RsvpViewToggle {...rsvpView} />
                       <div style={{ marginTop: 10 }}>
@@ -3532,11 +3557,11 @@ function openYandexRoute(lat, lon) {
                         teams={teams}
                         bestPlayerId={game.best_player_tg_id}
                         previousAward={game.previous_game_award}
-                        canPickPos={true}
+                        puckKitHolders={puckKitHolders}
                         setPosPopup={setPosPopup}
                       />
-                        <StatusBlock view={rsvpView.view} title="❌ Не будут" tone="no" list={grouped.no} isAdmin={isAdmin} me={me} bestPlayerId={game.best_player_tg_id} previousAward={game.previous_game_award} />
-                        <StatusBlock view={rsvpView.view} title="❓ Не отметились" tone="maybe" list={grouped.maybe} isAdmin={isAdmin} me={me} bestPlayerId={game.best_player_tg_id} previousAward={game.previous_game_award} />
+                        <StatusBlock view={rsvpView.view} title="❌ Не будут" tone="no" list={grouped.no} isAdmin={isAdmin} me={me} bestPlayerId={game.best_player_tg_id} previousAward={game.previous_game_award} puckKitHolders={puckKitHolders} setPosPopup={setPosPopup} />
+                        <StatusBlock view={rsvpView.view} title="❓ Не отметились" tone="maybe" list={grouped.maybe} isAdmin={isAdmin} me={me} bestPlayerId={game.best_player_tg_id} previousAward={game.previous_game_award} puckKitHolders={puckKitHolders} setPosPopup={setPosPopup} />
                       </div>
                       {features.game_comments && <>
                       <hr />
@@ -4975,39 +5000,55 @@ function openYandexRoute(lat, lon) {
                     <div className="small" style={{ opacity: 0.85, marginTop: 6 }}>
                       {showName(posPopup)} {popupHasAward && <MatchAwardBadge />}
                     </div>
-                    <div className="playerGameActions__label">Позиция на игру</div>
-                    <div className="row" style={{ gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-                      <button
-                        className={`btn outline ${curPos === "G" ? "active" : ""}`}
-                        disabled={opBusy}
-                        onClick={async () => {
-                          await setGamePosOverride(posPopup, "G");
-                          setPosPopup(null);
-                        }}
-                      >
-                        🥅 Вратарь
-                      </button>
-                      <button
-                        className={`btn outline ${curPos === "D" ? "active" : ""}`}
-                        disabled={opBusy}
-                        onClick={async () => {
-                          await setGamePosOverride(posPopup, "D");
-                          setPosPopup(null);
-                        }}
-                      >
-                        🛡️ Защитник
-                      </button>
-                      <button
-                        className={`btn outline ${curPos === "F" ? "active" : ""}`}
-                        disabled={opBusy}
-                        onClick={async () => {
-                          await setGamePosOverride(posPopup, "F");
-                          setPosPopup(null);
-                        }}
-                      >
-                        🏒 Нападающий
-                      </button>
-                    </div>
+                    {posPopup.status === "yes" && <>
+                      <div className="playerGameActions__label">Позиция на игру</div>
+                      <div className="row" style={{ gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                        <button
+                          className={`btn outline ${curPos === "G" ? "active" : ""}`}
+                          disabled={opBusy}
+                          onClick={async () => {
+                            await setGamePosOverride(posPopup, "G");
+                            setPosPopup(null);
+                          }}
+                        >
+                          🥅 Вратарь
+                        </button>
+                        <button
+                          className={`btn outline ${curPos === "D" ? "active" : ""}`}
+                          disabled={opBusy}
+                          onClick={async () => {
+                            await setGamePosOverride(posPopup, "D");
+                            setPosPopup(null);
+                          }}
+                        >
+                          🛡️ Защитник
+                        </button>
+                        <button
+                          className={`btn outline ${curPos === "F" ? "active" : ""}`}
+                          disabled={opBusy}
+                          onClick={async () => {
+                            await setGamePosOverride(posPopup, "F");
+                            setPosPopup(null);
+                          }}
+                        >
+                          🏒 Нападающий
+                        </button>
+                      </div>
+                    </>}
+                    {!posPopup.is_guest && posPopup.player_kind !== "guest" && <div className="playerGameActions__award">
+                      <div className="playerGameActions__label">Комплекты шайб</div>
+                      {PUCK_KITS.map(({ kit, label }) => {
+                        const holder = puckKitHolders.find((entry) => entry.kit === kit);
+                        const isHolder = holder && String(holder.tg_id) === String(posPopup.tg_id);
+                        return (
+                          <button key={kit} type="button" className="btn outline playerGameActions__puckButton" disabled={opBusy}
+                            onClick={() => updatePuckKit(posPopup, kit, holder)}>
+                            <PuckKitBadge kit={kit} decorative />
+                            <span>{label} · {isHolder ? "Снять" : holder ? "Передать" : "Назначить"}</span>
+                          </button>
+                        );
+                      })}
+                    </div>}
                     {canGiveMatchAward && <div className="playerGameActions__award">
                       <div className="playerGameActions__label">Награда за этот матч</div>
                       <p className="small">Один лучший игрок на игру. Награда сохраняется в истории этого матча.</p>

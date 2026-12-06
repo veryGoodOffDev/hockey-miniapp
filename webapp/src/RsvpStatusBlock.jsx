@@ -1,3 +1,4 @@
+import PuckKitBadge from "./PuckKitBadge.jsx";
 import MatchAwardBadge from "./MatchAwardBadge.jsx";
 import TeamColorMark from "./TeamColorMark.jsx";
 import { playerTeamColor } from "./teamColors.js";
@@ -9,22 +10,17 @@ export default function RsvpStatusBlock({
   list = [],
   isAdmin,
   me,
-  canPickPos = false,
   setPosPopup,
   teams = null,
   bestPlayerId = null,
   previousAward = null,
+  puckKitHolders = [],
   view = "list",
 }) {
   const players = useMemo(
     () => rsvpPlayersForDisplay(list, tone, view, bestPlayerId),
     [list, tone, view, bestPlayerId],
   );
-  const editable =
-    isAdmin &&
-    canPickPos &&
-    tone === "yes" &&
-    typeof setPosPopup === "function";
   return (
     <section
       className={`rsvpRoster rsvpRoster--${tone}${view === "chips" ? " rsvpRoster--chips" : ""}`}
@@ -60,6 +56,9 @@ export default function RsvpStatusBlock({
               bestPlayerId != null && String(bestPlayerId) === String(p.tg_id);
             const color =
               tone === "yes" ? playerTeamColor(teams, p.tg_id) : null;
+            const puckKits = puckKitHolders.filter((holder) => String(holder.tg_id) === String(p.tg_id));
+            const editable = isAdmin && typeof setPosPopup === "function" &&
+              (tone === "yes" || (!p.is_guest && p.player_kind !== "guest"));
             const Row = editable ? "button" : "div";
             return (
               <li
@@ -75,7 +74,7 @@ export default function RsvpStatusBlock({
                           event.stopPropagation();
                           setPosPopup(p);
                         },
-                        title: "Действия с игроком на эту игру",
+                        title: "Действия с игроком",
                       }
                     : {})}
                 >
@@ -103,16 +102,17 @@ export default function RsvpStatusBlock({
                         {playerName(p)}
                         {winner && <MatchAwardBadge />}
                       </span>
+                      {puckKits.map(({ kit }) => <PuckKitBadge key={kit} kit={kit} />)}
                       {mine && <span className="rsvpRoster__you">Вы</span>}
                     </span>
                     {previousAward?.tg_id != null &&
                       String(previousAward.tg_id) === String(p.tg_id) && (
                         <span
                           className="rsvpRoster__previousAward"
-                          title="Лучший игрок предыдущего матча. Не забудьте принести трофей на эту игру."
+                          title="Держатель овечки. Не забудьте принести трофей на эту игру."
                         >
                           <MatchAwardBadge previous decorative />
-                          <span>В прошлой игре</span>
+                          <span>{previousAward.next_player_not_selected ? "Следующий игрок не выбран" : "В прошлой игре"}</span>
                         </span>
                       )}
                     {(p.is_guest || p.auto_no) && (

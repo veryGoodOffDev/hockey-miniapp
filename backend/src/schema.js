@@ -331,6 +331,13 @@ await q(`CREATE INDEX IF NOT EXISTS idx_best_votes_game_candidate ON best_player
   await q(`ALTER TABLE teams ADD COLUMN IF NOT EXISTS lineup JSONB;`);
   await q(`ALTER TABLE teams ADD COLUMN IF NOT EXISTS lineup_revision INT NOT NULL DEFAULT 0;`);
 
+  await q(`
+    CREATE TABLE IF NOT EXISTS puck_kit_holders (
+      kit TEXT PRIMARY KEY CHECK (kit IN ('main', 'reserve')),
+      tg_id BIGINT NOT NULL REFERENCES players(tg_id) ON DELETE CASCADE
+    );
+  `);
+
   /** ===================== SETTINGS ===================== */
   await q(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
 
@@ -637,6 +644,10 @@ await q(`ALTER TABLE jersey_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP
 
     CREATE INDEX IF NOT EXISTS bot_messages_chat_kind_idx
       ON bot_messages(chat_id, kind, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS bot_messages_reminder_game_idx
+      ON bot_messages ((meta->>'game_id'))
+      WHERE kind='reminder' AND deleted_at IS NULL;
   `);
 
     /** ===================== RSVP TOKENS (public links) ===================== */
