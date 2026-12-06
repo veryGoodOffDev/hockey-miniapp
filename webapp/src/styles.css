@@ -5392,12 +5392,29 @@ button.rsvpRoster__player { cursor: pointer; }
   background: #303e47;
 }
 .puckKitBadge__puck {
-  width: 9px;
-  height: 6px;
-  border: 1px solid #aebdd0;
-  border-bottom-width: 2px;
+  position: relative;
+  flex: 0 0 19px;
+  height: 17px;
+  transform: rotate(-24deg);
+}
+.puckKitBadge__puck::before,
+.puckKitBadge__puck::after {
+  content: "";
+  position: absolute;
+  inset-inline: 1px;
   border-radius: 50%;
-  background: #141d29;
+}
+.puckKitBadge__puck::before {
+  top: 5px;
+  height: 11px;
+  border: 1px solid #8794a2;
+  background: repeating-linear-gradient(90deg, #1a1f26 0 1px, #383e47 1px 2px);
+}
+.puckKitBadge__puck::after {
+  top: 1px;
+  height: 11px;
+  border: 1px solid #bec9d5;
+  background: linear-gradient(155deg, #515b66, #181d24 58%, #0c0f13);
 }
 
 .playerGameActions .playerGameActions__puckButton {
