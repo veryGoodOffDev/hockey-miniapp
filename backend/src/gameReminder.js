@@ -36,7 +36,7 @@ export function formatGameReminder({ when, location, players }) {
     let roster = "";
     const shownBeforeGroup = shown;
     for (const name of names) {
-      const entry = roster ? ` · ${name}` : name;
+      const entry = roster ? `\n${name}` : name;
       if (message.length + heading.length + roster.length + entry.length + 50 > 4096) break;
       roster += entry;
       shown++;
@@ -56,7 +56,8 @@ export async function loadReminderPlayers(q, gameId) {
      FROM rsvps r JOIN players p ON p.tg_id=r.tg_id
      WHERE r.game_id=$1 AND r.status='yes' AND p.disabled=FALSE
      ORDER BY CASE COALESCE(r.pos_override, p.position)
-                WHEN 'G' THEN 1 WHEN 'D' THEN 2 ELSE 3 END, name, p.tg_id`,
+                WHEN 'G' THEN 1 WHEN 'D' THEN 2 ELSE 3 END,
+              r.status_changed_at ASC NULLS LAST, name, p.tg_id`,
     [gameId],
   );
   return rows;

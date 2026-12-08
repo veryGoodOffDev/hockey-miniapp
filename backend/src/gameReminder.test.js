@@ -15,7 +15,7 @@ test("the reminder includes the RSVP count, names and effective positions", () =
   ] });
   assert.match(text, /<b>✅ Уже отметились: 4<\/b>/);
   assert.match(text, /Вратари · G \(1\)<\/b>\n<blockquote>Иван<\/blockquote>/);
-  assert.match(text, /Защитники · D \(2\)<\/b>\n<blockquote>Анна · Макс &amp; Ко<\/blockquote>/);
+  assert.match(text, /Защитники · D \(2\)<\/b>\n<blockquote>Анна\nМакс &amp; Ко<\/blockquote>/);
   assert.match(text, /Нападающие · F \(1\)<\/b>\n<blockquote>Олег<\/blockquote>/);
   assert.ok(text.includes("Арена &lt;Лёд&gt;"));
   assert.doesNotMatch(text, /2026-01-01/);
@@ -43,14 +43,16 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
     await tx(`
       CREATE TEMP TABLE games (id INT, starts_at TIMESTAMPTZ, location TEXT);
       CREATE TEMP TABLE players (tg_id BIGINT, display_name TEXT, first_name TEXT, username TEXT, position TEXT, disabled BOOLEAN);
-      CREATE TEMP TABLE rsvps (game_id INT, tg_id BIGINT, status TEXT, pos_override TEXT);
+      CREATE TEMP TABLE rsvps (game_id INT, tg_id BIGINT, status TEXT, pos_override TEXT, status_changed_at TIMESTAMPTZ);
       CREATE TEMP TABLE bot_messages (id BIGINT, chat_id BIGINT, message_id BIGINT, kind TEXT, text TEXT, reply_markup JSONB, meta JSONB, deleted_at TIMESTAMPTZ, delete_reason TEXT, parse_mode TEXT);
       INSERT INTO games VALUES (10, NOW(), 'Арена');
       INSERT INTO players VALUES
         (1, 'Иван', '', '', 'F', FALSE), (2, 'Анна', '', '', 'D', FALSE),
-        (3, 'Олег', '', '', 'F', FALSE), (4, 'Гость', '', '', 'D', TRUE);
-      INSERT INTO rsvps VALUES (10, 1, 'yes', 'G'), (10, 2, 'no', NULL),
-        (10, 3, 'maybe', NULL), (10, 4, 'yes', NULL);
+        (3, 'Олег', '', '', 'F', FALSE), (4, 'Гость', '', '', 'D', TRUE), (5, 'Ян', '', '', 'D', FALSE);
+      INSERT INTO rsvps VALUES (10, 1, 'yes', 'G', '2026-01-03T10:00:00Z'),
+        (10, 2, 'no', NULL, '2026-01-03T09:00:00Z'), (10, 3, 'maybe', NULL, NULL),
+        (10, 4, 'yes', NULL, '2026-01-03T09:00:00Z'),
+        (10, 5, 'yes', NULL, '2026-01-03T11:00:00Z');
       INSERT INTO bot_messages VALUES
         (1, -100, 88, 'reminder', 'старый текст', '{"inline_keyboard":[]}', '{"game_id":10,"type":"scheduled_game_reminder"}', NULL, NULL, NULL),
         (2, -100, 99, 'reminder', 'другое напоминание', NULL, '{"game_id":11,"type":"auto_reminder"}', NULL, NULL, NULL),
@@ -82,12 +84,13 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
     await sync();
     assert.equal(calls.length, 1);
 
-    await tx("UPDATE rsvps SET status='yes' WHERE tg_id=2");
+    await tx("UPDATE rsvps SET status='yes', status_changed_at='2026-01-03T12:00:00Z' WHERE tg_id=2");
     await tx("DELETE FROM rsvps WHERE tg_id=1");
     await sync();
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[1].slice(0, 2), [-100, 88]);
-    assert.match(calls[1][2], /Защитники · D \(1\)<\/b>\n<blockquote>Анна<\/blockquote>/);
+    assert.match(calls[1][2], /Защитники · D \(2\)<\/b>\n<blockquote>Ян\nАнна<\/blockquote>/);
+    assert.doesNotMatch(calls[1][2], /2026-01-03|11:00|12:00/);
     const { rows } = await tx("SELECT text, parse_mode FROM bot_messages WHERE id=1");
     assert.equal(rows[0].text, calls[1][2]);
     assert.equal(rows[0].parse_mode, "HTML");
