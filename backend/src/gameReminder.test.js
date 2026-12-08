@@ -10,9 +10,16 @@ test("the reminder includes the RSVP count, names and effective positions", () =
     { name: "Анна", position: "D" },
     { name: "Олег", position: "F" },
   ];
-  assert.match(formatGameReminder({ ...game, players }), /Уже отметились: 3\nИван · G\nАнна · D\nОлег · F\n\nОткрыть/);
-  assert.doesNotMatch(formatGameReminder({ ...game, players }), /2026-01-01/);
-  assert.match(formatGameReminder({ ...game, players: [] }), /Уже отметились: 0\n\nОткрыть/);
+  const text = formatGameReminder({ ...game, location: "Арена <Лёд>", players: [
+    ...players, { name: "Макс & Ко", position: "D" },
+  ] });
+  assert.match(text, /<b>✅ Уже отметились: 4<\/b>/);
+  assert.match(text, /Вратари · G \(1\)<\/b>\n<blockquote>Иван<\/blockquote>/);
+  assert.match(text, /Защитники · D \(2\)<\/b>\n<blockquote>Анна · Макс &amp; Ко<\/blockquote>/);
+  assert.match(text, /Нападающие · F \(1\)<\/b>\n<blockquote>Олег<\/blockquote>/);
+  assert.ok(text.includes("Арена &lt;Лёд&gt;"));
+  assert.doesNotMatch(text, /2026-01-01/);
+  assert.match(formatGameReminder({ ...game, players: [] }), /Уже отметились: 0<\/b>\n<i>Список пока пуст/);
 });
 
 test("oversized rosters preserve the count and the Telegram message limit", () => {
@@ -20,7 +27,7 @@ test("oversized rosters preserve the count and the Telegram message limit", () =
   const text = formatGameReminder({ when: "20:30", location: "Арена", players });
   assert.ok(text.length <= 4096);
   assert.match(text, /Уже отметились: 300/);
-  assert.match(text, /… ещё \d+\n\nОткрыть/);
+  assert.match(text, /… ещё \d+<\/i>$/);
 });
 
 test("PostgreSQL: RSVP edits update the same standard Telegram message", {
@@ -37,7 +44,7 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
       CREATE TEMP TABLE games (id INT, starts_at TIMESTAMPTZ, location TEXT);
       CREATE TEMP TABLE players (tg_id BIGINT, display_name TEXT, first_name TEXT, username TEXT, position TEXT, disabled BOOLEAN);
       CREATE TEMP TABLE rsvps (game_id INT, tg_id BIGINT, status TEXT, pos_override TEXT);
-      CREATE TEMP TABLE bot_messages (id BIGINT, chat_id BIGINT, message_id BIGINT, kind TEXT, text TEXT, reply_markup JSONB, meta JSONB, deleted_at TIMESTAMPTZ, delete_reason TEXT);
+      CREATE TEMP TABLE bot_messages (id BIGINT, chat_id BIGINT, message_id BIGINT, kind TEXT, text TEXT, reply_markup JSONB, meta JSONB, deleted_at TIMESTAMPTZ, delete_reason TEXT, parse_mode TEXT);
       INSERT INTO games VALUES (10, NOW(), 'Арена');
       INSERT INTO players VALUES
         (1, 'Иван', '', '', 'F', FALSE), (2, 'Анна', '', '', 'D', FALSE),
@@ -45,9 +52,9 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
       INSERT INTO rsvps VALUES (10, 1, 'yes', 'G'), (10, 2, 'no', NULL),
         (10, 3, 'maybe', NULL), (10, 4, 'yes', NULL);
       INSERT INTO bot_messages VALUES
-        (1, -100, 88, 'reminder', 'старый текст', '{"inline_keyboard":[]}', '{"game_id":10,"type":"scheduled_game_reminder"}', NULL, NULL),
-        (2, -100, 99, 'reminder', 'другое напоминание', NULL, '{"game_id":11,"type":"auto_reminder"}', NULL, NULL),
-        (3, -100, 77, 'custom', 'другой пост', NULL, '{"game_id":10}', NULL, NULL);
+        (1, -100, 88, 'reminder', 'старый текст', '{"inline_keyboard":[]}', '{"game_id":10,"type":"scheduled_game_reminder"}', NULL, NULL, NULL),
+        (2, -100, 99, 'reminder', 'другое напоминание', NULL, '{"game_id":11,"type":"auto_reminder"}', NULL, NULL, NULL),
+        (3, -100, 77, 'custom', 'другой пост', NULL, '{"game_id":10}', NULL, NULL, NULL);
     `);
     const calls = [];
     const sync = () => syncGameReminders(10, {
@@ -70,7 +77,8 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
     await sync();
     assert.deepEqual(calls[0].slice(0, 2), [-100, 88]);
     assert.deepEqual(calls[0][3].reply_markup, { inline_keyboard: [] });
-    assert.match(calls[0][2], /Уже отметились: 1\nИван · G\n\n/);
+    assert.match(calls[0][2], /Вратари · G \(1\)<\/b>\n<blockquote>Иван<\/blockquote>/);
+    assert.equal(calls[0][3].parse_mode, "HTML");
     await sync();
     assert.equal(calls.length, 1);
 
@@ -79,9 +87,10 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
     await sync();
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[1].slice(0, 2), [-100, 88]);
-    assert.match(calls[1][2], /Уже отметились: 1\nАнна · D\n\n/);
-    const { rows } = await tx("SELECT text FROM bot_messages WHERE id=1");
+    assert.match(calls[1][2], /Защитники · D \(1\)<\/b>\n<blockquote>Анна<\/blockquote>/);
+    const { rows } = await tx("SELECT text, parse_mode FROM bot_messages WHERE id=1");
     assert.equal(rows[0].text, calls[1][2]);
+    assert.equal(rows[0].parse_mode, "HTML");
   } finally {
     await client.end();
   }

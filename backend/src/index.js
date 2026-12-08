@@ -1,4 +1,4 @@
-import { formatGameReminder, loadReminderPlayers, syncGameReminders } from "./gameReminder.js";
+import { REMINDER_PARSE_MODE, formatGameReminder, loadReminderPlayers, syncGameReminders } from "./gameReminder.js";
 import { parseGameDuration, gameEndSql } from "./gameDuration.js";
 import { createMatchAwardHandler } from "./matchAward.js";
 import { clipW, padRightW } from "./teamPosts/format.js";
@@ -1254,6 +1254,7 @@ async function sendRsvpReminder(chatId) {
   const kb = buildReminderKeyboard({ deepLink });
 
   const sent = await bot.api.sendMessage(chatId, text, {
+    parse_mode: REMINDER_PARSE_MODE,
     reply_markup: kb,
     disable_web_page_preview: true,
   });
@@ -1272,7 +1273,7 @@ async function sendRsvpReminder(chatId) {
     message_id: sent.message_id,
     kind: "reminder",
     text,
-    parse_mode: null,
+    parse_mode: REMINDER_PARSE_MODE,
     disable_web_page_preview: true,
     reply_markup: replyMarkupToJson(kb),
     meta: { game_id: game.id, type: "auto_reminder" },
@@ -5790,6 +5791,7 @@ app.post("/api/internal/reminders/run", async (req, res) => {
       let sent;
       try {
         sent = await bot.api.sendMessage(chat_id, text, {
+          parse_mode: REMINDER_PARSE_MODE,
           reply_markup: kb,
           disable_web_page_preview: true,
         });
@@ -5814,7 +5816,7 @@ app.post("/api/internal/reminders/run", async (req, res) => {
           message_id: sent.message_id,
           kind: "reminder",
           text,
-          parse_mode: null,
+          parse_mode: REMINDER_PARSE_MODE,
           disable_web_page_preview: true,
           reply_markup: typeof replyMarkupToJson === "function" ? replyMarkupToJson(kb) : null,
           meta: { game_id: row.game_id, reminder_id: row.reminder_id, type: "scheduled_game_reminder" },

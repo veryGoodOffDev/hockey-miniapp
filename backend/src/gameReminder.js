@@ -1,19 +1,50 @@
-const OPEN_APP = "Открыть мини-приложение для отметок:";
+export const REMINDER_PARSE_MODE = "HTML";
+
+const POSITIONS = [
+  ["G", "🥅 Вратари"],
+  ["D", "🛡 Защитники"],
+  ["F", "🏒 Нападающие"],
+];
+
+function reminderText(value, limit) {
+  const clean = String(value).replace(/\s+/gu, " ").trim();
+  return Array.from(clean).slice(0, limit).join("")
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
 
 export function formatGameReminder({ when, location, players }) {
-  const clean = (value) => String(value).replace(/\s+/gu, " ").trim();
-  const header = `🏒 Напоминание: отметься на игру!\n\n📅 ${when}\n📍 ${clean(location || "—").slice(0, 500)}\n\nУже отметились: ${players.length}`;
-  const lines = players.map(({ name, position }) =>
-    `${clean(name).slice(0, 100)} · ${["G", "D", "F"].includes(position) ? position : "F"}`);
-  let roster = "";
-  for (const [index, line] of lines.entries()) {
-    if (header.length + roster.length + line.length + OPEN_APP.length + 40 > 4096) {
-      roster += `\n… ещё ${lines.length - index}`;
-      break;
-    }
-    roster += `\n${line}`;
+  const header = [
+    "<b>🏒 Напоминание об игре</b>",
+    `📅 <b>${reminderText(when, 100)}</b>`,
+    `📍 ${reminderText(location || "—", 200)}`,
+    `\n<b>✅ Уже отметились: ${players.length}</b>`,
+  ].join("\n");
+  if (!players.length) return `${header}\n<i>Список пока пуст</i>`;
+
+  const groups = { G: [], D: [], F: [] };
+  for (const { name, position } of players) {
+    const role = position === "G" || position === "D" ? position : "F";
+    groups[role].push(reminderText(name, 100));
   }
-  return `${header}${roster}\n\n${OPEN_APP}`;
+
+  let message = header;
+  let shown = 0;
+  for (const [position, label] of POSITIONS) {
+    const names = groups[position];
+    if (!names.length) continue;
+    const heading = `\n\n<b>${label} · ${position} (${names.length})</b>\n<blockquote>`;
+    let roster = "";
+    const shownBeforeGroup = shown;
+    for (const name of names) {
+      const entry = roster ? ` · ${name}` : name;
+      if (message.length + heading.length + roster.length + entry.length + 50 > 4096) break;
+      roster += entry;
+      shown++;
+    }
+    if (roster) message += `${heading}${roster}</blockquote>`;
+    if (shown - shownBeforeGroup < names.length) break;
+  }
+  return shown === players.length ? message : `${message}\n\n<i>… ещё ${players.length - shown}</i>`;
 }
 
 export async function loadReminderPlayers(q, gameId) {
@@ -37,7 +68,7 @@ export async function syncGameReminders(gameId, {
   await withTransaction(async (tx) => {
     await tx("SELECT pg_advisory_xact_lock(777002, $1::integer)", [gameId]);
     const { rows } = await tx(
-      `SELECT m.id, m.chat_id, m.message_id, m.text, m.reply_markup, g.starts_at, g.location
+      `SELECT m.id, m.chat_id, m.message_id, m.text, m.parse_mode, m.reply_markup, g.starts_at, g.location
        FROM bot_messages m JOIN games g ON g.id=$1
        WHERE m.kind='reminder' AND m.deleted_at IS NULL
          AND m.meta->>'game_id'=$2
@@ -51,9 +82,10 @@ export async function syncGameReminders(gameId, {
       const text = formatGameReminder({
         when: formatWhen(row.starts_at), location: row.location, players,
       });
-      if (text === row.text) continue;
+      if (text === row.text && row.parse_mode === REMINDER_PARSE_MODE) continue;
       try {
         await telegram.editMessageText(Number(row.chat_id), Number(row.message_id), text, {
+          parse_mode: REMINDER_PARSE_MODE,
           reply_markup: row.reply_markup || undefined,
           disable_web_page_preview: true,
         });
@@ -67,7 +99,7 @@ export async function syncGameReminders(gameId, {
           continue;
         }
       }
-      await tx("UPDATE bot_messages SET text=$2 WHERE id=$1", [row.id, text]);
+      await tx("UPDATE bot_messages SET text=$2, parse_mode=$3 WHERE id=$1", [row.id, text, REMINDER_PARSE_MODE]);
     }
   });
 }
