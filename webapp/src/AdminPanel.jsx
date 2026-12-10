@@ -486,6 +486,7 @@ const [jerseySelectedId, setJerseySelectedId] = useState(null);
   //messages
   const [msgHistory, setMsgHistory] = useState([]);
   const [msgLoading, setMsgLoading] = useState(false);
+  const [historyDelete, setHistoryDelete] = useState(null);
   const [showDeletedMsgs, setShowDeletedMsgs] = useState(false);
   const [msgHistoryOpened, setMsgHistoryOpened] = useState(false);
   const [msgHistoryHasMore, setMsgHistoryHasMore] = useState(false);
@@ -599,15 +600,39 @@ async function loadMsgHistory({ append = false, forceOpen = true } = {}) {
 }
 
 async function deleteHistoryMsg(id) {
-  const ok = confirm("Удалить это сообщение из чата? (Если уже удалено — просто уйдёт из истории)");
-  if (!ok) return;
-
-  setReminderMsg("");
+  if (historyDelete?.pending) return;
+  setHistoryDelete({ id, pending: true });
   try {
-    await apiPost(`/api/admin/bot-messages/${id}/delete`, {});
-    if (msgHistoryOpened) await loadMsgHistory({ append: false, forceOpen: false });
-  } catch (e) {
-    setReminderMsg("❌ Не удалось удалить");
+    const confirmed = await tgConfirm({
+      title: "Удалить сообщение?",
+      message: "Сообщение будет удалено из командного чата.",
+      okText: "Удалить",
+    });
+    if (!confirmed) {
+      setHistoryDelete(null);
+      return;
+    }
+
+    const result = await apiPost(`/api/admin/bot-messages/${id}/delete`, {});
+    if (!result?.ok) throw new Error(result?.reason || "delete_failed");
+    const deletedAt = new Date().toISOString();
+    setMsgHistory((previous) => showDeletedMsgs
+      ? previous.map((item) => item.id === id ? {
+          ...item,
+          deleted_at: deletedAt,
+          delete_reason: result.already_missing ? "missing_in_chat" : "deleted_by_webapp",
+        } : item)
+      : previous.filter((item) => item.id !== id));
+    setHistoryDelete(null);
+    flashAdmin(result.already_missing ? "Сообщение уже удалено из чата" : "Сообщение удалено из чата", "success");
+  } catch (error) {
+    const reason = error?.data?.reason || error?.message;
+    const messages = {
+      telegram_delete_window_expired: "Бот может удалять сообщения только в течение 48 часов. Удали это сообщение в Telegram вручную.",
+      telegram_delete_forbidden: "Telegram отказал в доступе. Проверь права бота на удаление сообщений в чате.",
+      telegram_delete_rejected: "Telegram не разрешил боту удалить это сообщение. Попробуй удалить его в чате вручную.",
+    };
+    setHistoryDelete({ id, text: messages[reason] || "Не удалось удалить сообщение. Попробуй ещё раз.", reason });
   }
 }
 
@@ -1825,12 +1850,21 @@ const adminListToShow = showPastAdmin ? pastAdminGames : upcomingAdminGames;
               </div>
             ) : (
               <div className="row" style={{ marginTop: 10, gap: 8, flexWrap: "wrap" }}>
-                <button className="btn secondary" onClick={() => deleteHistoryMsg(m.id)}>
-                  🗑 Удалить сообщение
+                <button className="btn secondary" disabled={historyDelete?.pending} onClick={() => deleteHistoryMsg(m.id)}>
+                  {historyDelete?.id === m.id && historyDelete.pending ? "Удаляю…" : "🗑 Удалить сообщение"}
                 </button>
                 <div className="small" style={{ opacity: 0.75 }}>
                   chat: {m.chat_id} · msg: {m.message_id}
                 </div>
+              </div>
+            )}
+            {historyDelete?.id === m.id && historyDelete.text && (
+              <div role="alert" className="small" style={{ marginTop: 8 }}>
+                {historyDelete.text}
+                {["telegram_delete_window_expired", "telegram_delete_rejected"].includes(historyDelete.reason) &&
+                  /^-100\d+$/.test(String(m.chat_id)) && (
+                    <> <a href={`https://t.me/c/${String(m.chat_id).slice(4)}/${m.message_id}`} target="_blank" rel="noreferrer">Открыть сообщение</a></>
+                  )}
               </div>
             )}
           </div>

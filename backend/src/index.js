@@ -5536,10 +5536,10 @@ app.post("/api/admin/bot-messages/:id/delete", async (req, res) => {
   }
 
   const id = Number(req.params.id);
-  if (!id) return res.status(400).json({ ok: false, reason: "bad_id" });
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ ok: false, reason: "bad_id" });
 
   const row = await q(
-    `SELECT id, chat_id, message_id, deleted_at
+    `SELECT id, chat_id, message_id, created_at, deleted_at
      FROM bot_messages
      WHERE id=$1`,
     [id]
@@ -5549,19 +5549,34 @@ app.post("/api/admin/bot-messages/:id/delete", async (req, res) => {
 
   if (m.deleted_at) return res.json({ ok: true, already_deleted: true });
 
+  let deleteReason = "deleted_by_webapp";
   try {
     await bot.api.deleteMessage(Number(m.chat_id), Number(m.message_id));
-    await q(`UPDATE bot_messages SET deleted_at=NOW(), delete_reason=$2 WHERE id=$1`, [id, "deleted_by_webapp"]);
-    res.json({ ok: true });
   } catch (e) {
+    const error = tgErrText(e);
+    const description = error.toLowerCase();
     if (tgMessageMissing(e)) {
-      await q(`UPDATE bot_messages SET deleted_at=NOW(), delete_reason=$2 WHERE id=$1`, [id, "missing_in_chat"]);
-      return res.json({ ok: true, already_missing: true });
+      deleteReason = "missing_in_chat";
+    } else if (description.includes("not enough rights") || e?.error_code === 403) {
+      return res.status(403).json({ ok: false, reason: "telegram_delete_forbidden" });
+    } else if (description.includes("message can't be deleted")) {
+      const elapsed = Date.now() - new Date(m.created_at).getTime();
+      const reason = elapsed >= 48 * 60 * 60 * 1000
+        ? "telegram_delete_window_expired"
+        : "telegram_delete_rejected";
+      return res.status(409).json({ ok: false, reason });
+    } else {
+      console.error("delete message failed:", error);
+      return res.status(502).json({ ok: false, reason: "delete_failed", error });
     }
-
-    console.error("delete message failed:", e);
-    res.status(500).json({ ok: false, reason: "delete_failed", error: tgErrText(e) });
   }
+
+  await q(
+    `UPDATE bot_messages SET deleted_at=NOW(), delete_reason=$2
+     WHERE id=$1 AND deleted_at IS NULL`,
+    [id, deleteReason],
+  );
+  res.json({ ok: true, already_missing: deleteReason === "missing_in_chat" });
 });
 
 app.post("/api/admin/bot-messages/sync", async (req, res) => {
