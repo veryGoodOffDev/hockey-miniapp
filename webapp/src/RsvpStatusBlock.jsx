@@ -16,10 +16,11 @@ export default function RsvpStatusBlock({
   previousAward = null,
   puckKitHolders = [],
   view = "list",
+  preserveOrder = false,
 }) {
   const players = useMemo(
-    () => rsvpPlayersForDisplay(list, tone, view, bestPlayerId),
-    [list, tone, view, bestPlayerId],
+    () => rsvpPlayersForDisplay(list, tone, view, bestPlayerId, preserveOrder),
+    [list, tone, view, bestPlayerId, preserveOrder],
   );
   return (
     <section

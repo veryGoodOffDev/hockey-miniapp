@@ -695,6 +695,7 @@ export default function GameSheet({
       notes: guestRow.notes || "",
       email: guestRow.email || "",
       status: guestRow.status || "yes",
+      self_ratings: guestRow.guest_self_ratings ?? null,
     });
     setGuestFormOpen(true);
   }
@@ -726,6 +727,7 @@ export default function GameSheet({
           game_id: gameDraft.id,
           tg_id: guestEditingId,
           status: payload.status,
+          guest_profile: { display_name: payload.display_name, position: payload.position },
         });
       } else {
         await apiPost("/api/admin/guests", payload);

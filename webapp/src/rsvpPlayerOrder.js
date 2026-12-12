@@ -12,7 +12,7 @@ export const POSITION_GROUPS = [
   { position: "D", title: "Защитники", icon: "🛡" },
   { position: "F", title: "Нападающие", icon: "🏒" },
 ];
-export function groupRsvpPlayers(list, tone, view = "list") {
+export function groupRsvpPlayers(list, tone, view = "list", preserveOrder = false) {
   const time = (p) => {
     if (tone === "maybe") return Infinity;
     const value = p.status_changed_at ? Date.parse(p.status_changed_at) : NaN;
@@ -29,6 +29,7 @@ export function groupRsvpPlayers(list, tone, view = "list") {
         );
       })
       .sort((a, b) => {
+        if (preserveOrder) return 0;
         if (view === "chips") {
           const lengthDifference =
             Array.from(playerName(a)).length - Array.from(playerName(b)).length;
@@ -53,8 +54,9 @@ export function rsvpPlayersForDisplay(
   tone,
   view = "list",
   bestPlayerId = null,
+  preserveOrder = false,
 ) {
-  const players = groupRsvpPlayers(list, tone, view).flatMap((group) =>
+  const players = groupRsvpPlayers(list, tone, view, preserveOrder).flatMap((group) =>
     group.players.map((player) => ({ player, group })),
   );
   if (bestPlayerId == null) return players;

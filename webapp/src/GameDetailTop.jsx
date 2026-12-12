@@ -108,6 +108,7 @@ export default function GameDetailTop({
   myRsvp,
   isAdmin,
   locked,
+  lockedText = "Игра уже прошла — менять отметки нельзя.",
   busy,
   onSettings,
   onRoute,
@@ -269,7 +270,7 @@ export default function GameDetailTop({
           <p className="gameDetailParticipation__notice">Эта игра отменена.</p>
         ) : locked ? (
           <p className="gameDetailParticipation__notice">
-            Игра уже прошла — менять отметки нельзя.
+            {lockedText}
           </p>
         ) : (
           <div className="gameDetailParticipation__buttons">

@@ -19,7 +19,13 @@ export function createTeamPostRepository(q, { getChatId, parseTeamIds }) {
         throw Object.assign(new Error("chat_not_set"), { status: 400 });
       const ids = [...new Set([...idsA, ...idsB])];
       const people = await q(
-        `SELECT p.tg_id,p.display_name,p.first_name,p.username,p.jersey_number,COALESCE(r.pos_override,p.position) AS position FROM players p LEFT JOIN rsvps r ON r.game_id=$2 AND r.tg_id=p.tg_id AND r.status='yes' WHERE p.tg_id=ANY($1::bigint[])`,
+        `SELECT p.tg_id, COALESCE(gp.display_name,p.display_name) AS display_name,
+                p.first_name,p.username,p.jersey_number,
+                COALESCE(r.pos_override,gp.position,p.position) AS position
+         FROM players p
+         LEFT JOIN rsvps r ON r.game_id=$2 AND r.tg_id=p.tg_id AND r.status='yes'
+         LEFT JOIN guest_game_profiles gp ON gp.game_id=$2 AND gp.tg_id=p.tg_id
+         WHERE p.tg_id=ANY($1::bigint[])`,
         [ids, gameId],
       );
       const map = new Map(

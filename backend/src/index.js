@@ -321,7 +321,7 @@ app.options("*", cors());
 app.use(async (req, res, next) => {
   if (req.method === "OPTIONS" ||
       (req.method === "GET" && req.path === "/api/public/rsvp/info") ||
-      (req.method === "POST" && req.path === "/api/public/rsvp")) return next();
+      (req.method === "POST" && ["/api/public/rsvp", "/api/public/rsvp/profile"].includes(req.path))) return next();
 
   const authHeader = String(req.header("authorization") || "");
   const initData = req.header("x-telegram-init-data");
@@ -1401,9 +1401,11 @@ async function syncTeamsAfterRsvpChange(gid, tgId) {
   const pr = await q(
     `SELECT
       p.*,
-      COALESCE(r.pos_override, p.position) AS position
+      COALESCE(gp.display_name, p.display_name) AS display_name,
+      COALESCE(r.pos_override, gp.position, p.position) AS position
      FROM rsvps r
      JOIN players p ON p.tg_id = r.tg_id
+     LEFT JOIN guest_game_profiles gp ON gp.game_id=r.game_id AND gp.tg_id=r.tg_id
      WHERE r.game_id=$1 AND r.tg_id=$2 AND r.status='yes' AND p.disabled=FALSE`,
     [gid, tgId]
   );
@@ -4099,19 +4101,21 @@ const vote_open = !!startsMs && startsMs < nowMs && nowMs < (startsMs + VOTE_HOU
           COALESCE(r.status, 'maybe') AS status,
           COALESCE(r.auto_no, FALSE) AS auto_no,
           r.status_changed_at,
-          p.tg_id, p.first_name, p.username, p.display_name, p.jersey_number,
-          p.position AS profile_position,
+          p.tg_id, p.first_name, p.username, COALESCE(gp.display_name, p.display_name) AS display_name, p.jersey_number,
+          COALESCE(gp.position, p.position) AS profile_position,
           r.pos_override,
           CASE
             WHEN COALESCE(r.status,'maybe') = 'yes'
-              THEN COALESCE(r.pos_override, p.position)
-            ELSE p.position
+              THEN COALESCE(r.pos_override, gp.position, p.position)
+            ELSE COALESCE(gp.position, p.position)
           END AS position,
-          p.skill,
+          p.skill, p.skating, p.iq, p.stamina, p.passing, p.shooting,
+          gp.self_ratings AS guest_self_ratings,
           p.player_kind
         FROM players p
         LEFT JOIN rsvps r
           ON r.game_id=$1 AND r.tg_id=p.tg_id
+        LEFT JOIN guest_game_profiles gp ON gp.game_id=$1 AND gp.tg_id=p.tg_id
         WHERE p.disabled=FALSE
           AND (
             p.player_kind IN ('tg','manual','web')
@@ -4125,7 +4129,7 @@ const vote_open = !!startsMs && startsMs < nowMs && nowMs < (startsMs + VOTE_HOU
             ELSE 9
           END,
           p.skill DESC,
-          COALESCE(p.display_name, p.first_name, p.username, p.tg_id::text) ASC`,
+          COALESCE(gp.display_name, p.display_name, p.first_name, p.username, p.tg_id::text) ASC`,
         [game.id]
       )
     : q(
@@ -4133,18 +4137,19 @@ const vote_open = !!startsMs && startsMs < nowMs && nowMs < (startsMs + VOTE_HOU
           COALESCE(r.status, 'maybe') AS status,
           COALESCE(r.auto_no, FALSE) AS auto_no,
           r.status_changed_at,
-          p.tg_id, p.first_name, p.username, p.display_name, p.jersey_number,
-          p.position AS profile_position,
+          p.tg_id, p.first_name, p.username, COALESCE(gp.display_name, p.display_name) AS display_name, p.jersey_number,
+          COALESCE(gp.position, p.position) AS profile_position,
           r.pos_override,
           CASE
             WHEN COALESCE(r.status,'maybe') = 'yes'
-              THEN COALESCE(r.pos_override, p.position)
-            ELSE p.position
+              THEN COALESCE(r.pos_override, gp.position, p.position)
+            ELSE COALESCE(gp.position, p.position)
           END AS position,
           p.player_kind
         FROM players p
         LEFT JOIN rsvps r
           ON r.game_id=$1 AND r.tg_id=p.tg_id
+        LEFT JOIN guest_game_profiles gp ON gp.game_id=$1 AND gp.tg_id=p.tg_id
         WHERE p.disabled=FALSE
           AND (
             p.player_kind IN ('tg','manual','web')
@@ -4157,7 +4162,7 @@ const vote_open = !!startsMs && startsMs < nowMs && nowMs < (startsMs + VOTE_HOU
             WHEN 'no' THEN 3
             ELSE 9
           END,
-          COALESCE(p.display_name, p.first_name, p.username, p.tg_id::text) ASC`,
+          COALESCE(gp.display_name, p.display_name, p.first_name, p.username, p.tg_id::text) ASC`,
         [game.id]
       );
 
@@ -4316,9 +4321,11 @@ app.post("/api/teams/generate", async (req, res) => {
   const pr = await q(
     `SELECT
       p.*,
-      COALESCE(r.pos_override, p.position) AS position
+      COALESCE(gp.display_name, p.display_name) AS display_name,
+      COALESCE(r.pos_override, gp.position, p.position) AS position
      FROM rsvps r
      JOIN players p ON p.tg_id = r.tg_id
+     LEFT JOIN guest_game_profiles gp ON gp.game_id=r.game_id AND gp.tg_id=r.tg_id
      WHERE r.game_id = $1 AND r.status = 'yes' AND p.disabled=FALSE`,
     [gid]
   );
@@ -4762,6 +4769,17 @@ app.post("/api/admin/rsvp", async (req, res) => {
 
   const pr = await q(`SELECT tg_id FROM players WHERE tg_id=$1`, [tgId]);
   if (!pr.rows[0]) return res.status(400).json({ ok: false, reason: "bad_player_id" });
+
+  if (b.guest_profile) {
+    const { display_name, position } = b.guest_profile;
+    if (typeof display_name !== "string" || !display_name.trim() || !["G", "D", "F"].includes(position)) {
+      return res.status(400).json({ ok: false, reason: "bad_guest_profile" });
+    }
+    await q(
+      `UPDATE guest_game_profiles SET display_name=$3, position=$4 WHERE game_id=$1 AND tg_id=$2`,
+      [gid, tgId, display_name.trim().slice(0, 40), position],
+    );
+  }
 
   // ✅ делаем поведение как у обычного /api/rsvp: maybe = удалить запись
   if (status === "maybe") {
@@ -6312,12 +6330,13 @@ app.get("/api/public/rsvp/info", async (req, res) => {
         p.display_name, p.first_name, p.username, p.position, p.jersey_number,
         p.disabled, p.player_kind,
 
-        rsvp.status AS current_status,
-        CASE WHEN rsvp.status='yes' THEN COALESCE(rsvp.pos_override, p.position) ELSE p.position END AS game_position
+        rsvp.status AS current_status, gp.display_name AS guest_name, gp.self_ratings, gp.position AS guest_position,
+        COALESCE(CASE WHEN rsvp.status='yes' THEN rsvp.pos_override END, gp.position, p.position) AS game_position
       FROM rsvp_tokens t
       JOIN games g ON g.id = t.game_id
       JOIN players p ON p.tg_id = t.tg_id
       LEFT JOIN rsvps rsvp ON rsvp.game_id = t.game_id AND rsvp.tg_id = t.tg_id
+      LEFT JOIN guest_game_profiles gp ON t.guest_game_access AND gp.game_id=t.game_id AND gp.tg_id=t.tg_id
       WHERE t.token=$1
       `,
       [token]
@@ -6342,10 +6361,11 @@ app.get("/api/public/rsvp/info", async (req, res) => {
 
     if (row.guest_game_access) {
       const { rows: attending } = await q(
-        `SELECT ${sqlPlayerName("p")} AS name,
-                COALESCE(r.pos_override, p.position) AS position,
-                r.tg_id=$2 AS is_self
+        `SELECT COALESCE(gp.display_name, ${sqlPlayerName("p")}) AS name,
+                COALESCE(r.pos_override, gp.position, p.position) AS position,
+                r.tg_id=$2 AS is_self, p.jersey_number
          FROM rsvps r JOIN players p ON p.tg_id=r.tg_id
+         LEFT JOIN guest_game_profiles gp ON gp.game_id=r.game_id AND gp.tg_id=r.tg_id
          WHERE r.game_id=$1 AND r.status='yes' AND p.disabled=FALSE
          ORDER BY r.status_changed_at NULLS LAST, name, r.tg_id`,
         [row.game_id, row.tg_id],
@@ -6354,7 +6374,9 @@ app.get("/api/public/rsvp/info", async (req, res) => {
         ok: true,
         guest_game_access: true,
         game: { id: row.game_id, starts_at: row.starts_at, location: row.location },
-        player: { name: displayPlayerName(row), position: row.game_position, jersey_number: row.jersey_number },
+        player: { name: row.guest_name || displayPlayerName(row), position: row.game_position, preferred_position: row.guest_position || row.position, jersey_number: row.jersey_number },
+        self_ratings: row.self_ratings,
+        can_edit_profile: row.player_kind === "guest" && now < new Date(row.starts_at).getTime(),
         current_status: row.current_status || "maybe",
         can_vote: now < new Date(row.starts_at).getTime(),
         limits: { expires_at: row.expires_at },
@@ -6393,6 +6415,64 @@ app.get("/api/public/rsvp/info", async (req, res) => {
 });
 
 
+function checkRsvpLinkWrite(row) {
+  if (!row) return { code: 404, reason: "token_not_found" };
+
+  const now = Date.now();
+  if (row.effective_expiry && new Date(row.effective_expiry).getTime() <= now) {
+    return { code: 410, reason: "token_expired" };
+  }
+  if (row.max_uses > 0 && row.used_count >= row.max_uses) {
+    return { code: 429, reason: "token_used_up" };
+  }
+  if (row.disabled) return { code: 410, reason: "player_disabled" };
+  if (row.game_status === "cancelled") return { code: 403, reason: "game_cancelled" };
+  if (!row.starts_at) return { code: 404, reason: "game_not_found" };
+  if (new Date(row.starts_at).getTime() <= now) return { code: 403, reason: "game_closed" };
+  return null;
+}
+
+const guestRatingKeys = ["skill", "skating", "iq", "stamina", "passing", "shooting"];
+
+app.post("/api/public/rsvp/profile", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { token, name, position, self_ratings } = req.body || {};
+  if (typeof token !== "string" || !token.trim()) {
+    return res.status(400).json({ ok: false, reason: "no_token" });
+  }
+  const displayName = typeof name === "string" ? name.replace(/\s+/gu, " ").trim() : "";
+  if (!displayName || Array.from(displayName).length > 40 || !["G", "D", "F"].includes(position) ||
+      !self_ratings || !guestRatingKeys.every((key) => Number.isInteger(self_ratings[key]) && self_ratings[key] >= 1 && self_ratings[key] <= 10)) {
+    return res.status(400).json({ ok: false, reason: "bad_guest_profile" });
+  }
+  const ratings = Object.fromEntries(guestRatingKeys.map((key) => [key, self_ratings[key]]));
+  try {
+    const result = await withTransaction(async (tx) => {
+      const row = await getTokenRowForUpdate(tx, token.trim());
+      const denied = checkRsvpLinkWrite(row);
+      if (denied) return denied;
+      if (!row.guest_game_access || row.player_kind !== "guest") {
+        return { code: 403, reason: "guest_profile_forbidden" };
+      }
+      await tx(
+        `INSERT INTO guest_game_profiles(game_id, tg_id, display_name, position, self_ratings)
+         VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT (game_id,tg_id) DO UPDATE SET
+           display_name=EXCLUDED.display_name, position=EXCLUDED.position, self_ratings=EXCLUDED.self_ratings`,
+        [row.game_id, row.tg_id, displayName, position, ratings],
+      );
+      return { gameId: row.game_id, playerId: row.tg_id };
+    });
+    if (result.reason) return res.status(result.code).json({ ok: false, reason: result.reason });
+    await syncTeamsAfterRsvpChange(result.gameId, result.playerId).catch((error) =>
+      console.error("guest profile sync failed:", error?.message));
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("guest profile save failed:", error?.message);
+    res.status(500).json({ ok: false, reason: "server_error" });
+  }
+});
+
 app.post("/api/public/rsvp", async (req, res) => {
   res.set("Cache-Control", "no-store");
   const b = req.body || {};
@@ -6407,19 +6487,8 @@ app.post("/api/public/rsvp", async (req, res) => {
   try {
     const result = await withTransaction(async (tx) => {
       const row = await getTokenRowForUpdate(tx, token);
-      if (!row) return { code: 404, reason: "token_not_found" };
-
-      const now = Date.now();
-      if (row.effective_expiry && new Date(row.effective_expiry).getTime() <= now) {
-        return { code: 410, reason: "token_expired" };
-      }
-      if (row.max_uses > 0 && row.used_count >= row.max_uses) {
-        return { code: 429, reason: "token_used_up" };
-      }
-      if (row.disabled) return { code: 410, reason: "player_disabled" };
-      if (row.game_status === "cancelled") return { code: 403, reason: "game_cancelled" };
-      if (!row.starts_at) return { code: 404, reason: "game_not_found" };
-      if (new Date(row.starts_at).getTime() <= now) return { code: 403, reason: "game_closed" };
+      const denied = checkRsvpLinkWrite(row);
+      if (denied) return denied;
 
       if (row.guest_game_access && status === "maybe") {
         return { code: 400, reason: "bad_status" };

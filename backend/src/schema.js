@@ -671,6 +671,14 @@ await q(`ALTER TABLE jersey_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP
   `);
 
   await q(`ALTER TABLE rsvp_tokens ADD COLUMN IF NOT EXISTS guest_game_access BOOLEAN NOT NULL DEFAULT FALSE`);
+  await q(`CREATE TABLE IF NOT EXISTS guest_game_profiles (
+    game_id INT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    tg_id BIGINT NOT NULL REFERENCES players(tg_id) ON DELETE CASCADE,
+    display_name TEXT NOT NULL,
+    position TEXT NOT NULL CHECK (position IN ('G','D','F')),
+    self_ratings JSONB NOT NULL,
+    PRIMARY KEY (game_id,tg_id)
+  )`);
   await q(`CREATE INDEX IF NOT EXISTS idx_rsvp_tokens_game_id ON rsvp_tokens(game_id);`);
   await q(`CREATE INDEX IF NOT EXISTS idx_rsvp_tokens_tg_id ON rsvp_tokens(tg_id);`);
   await q(`CREATE INDEX IF NOT EXISTS idx_rsvp_tokens_expires_at ON rsvp_tokens(expires_at);`);

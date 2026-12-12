@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { celebrateRsvp } from "./rsvpFeedback.js";
 import { POSITION_GROUPS, playerPosition } from "./rsvpPlayerOrder.js";
+import GameDetailTop from "./GameDetailTop.jsx";
+import RsvpStatusBlock from "./RsvpStatusBlock.jsx";
+import playerAvatar from "./player.png";
+
+const GUEST_SKILLS = {
+  skill: "Общий уровень", skating: "Катание", iq: "Понимание игры",
+  stamina: "Выносливость", passing: "Пас", shooting: "Бросок",
+};
 
 const STATUS_LABELS = { yes: "Буду", no: "Не буду", maybe: "Не отмечено" };
 const ACCESS_ERRORS = {
@@ -29,33 +37,66 @@ function guestPosition(player) {
   return position === "G" || position === "D" ? position : "F";
 }
 
+function GuestProfileForm({ info, busy, onSave, onCancel }) {
+  const [name, setName] = useState(info.player.name);
+  const [position, setPosition] = useState(guestPosition({ position: info.player.preferred_position }));
+  const [ratings, setRatings] = useState(() => Object.fromEntries(
+    Object.keys(GUEST_SKILLS).map((key) => [key, info.self_ratings?.[key] ?? 5]),
+  ));
+
+  return (
+    <form className="guestProfileForm" onSubmit={(event) => {
+      event.preventDefault();
+      onSave({ name, position, self_ratings: ratings });
+    }}>
+      <label>Имя на эту игру
+        <input required maxLength={40} value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      <label>Позиция на эту игру
+        <select value={position} onChange={(event) => setPosition(event.target.value)}>
+          <option value="G">G · Вратарь</option>
+          <option value="D">D · Защитник</option>
+          <option value="F">F · Нападающий</option>
+        </select>
+      </label>
+      <fieldset>
+        <legend>Самооценка навыков</legend>
+        <p className="small">Самооценку увидит администратор. При подборе команд используются оценки администратора.</p>
+        <div className="guestProfileForm__ratings">
+          {Object.entries(GUEST_SKILLS).map(([key, label]) => (
+            <label key={key}>{label}
+              <select value={ratings[key]} onChange={(event) => {
+                const value = Number(event.target.value);
+                setRatings((previous) => ({ ...previous, [key]: value }));
+              }}>
+                {Array.from({ length: 10 }, (_, index) => <option key={index + 1}>{index + 1}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <div className="publicRsvp__actions">
+        <button className="btn" disabled={busy || !name.trim()} type="submit">Сохранить</button>
+        <button className="btn secondary" disabled={busy} type="button" onClick={onCancel}>Отмена</button>
+      </div>
+    </form>
+  );
+}
+
 function GuestRoster({ attending, player, current }) {
+  const list = attending.map((entry, index) => ({
+    tg_id: entry.is_self ? "guest-self" : index,
+    display_name: entry.name,
+    position: guestPosition(entry),
+    jersey_number: entry.jersey_number,
+  }));
+  const self = { tg_id: "guest-self" };
   return (
     <>
-      <section className="card" aria-label="Буду">
-        <h2>Буду · {attending.length}</h2>
-        {!attending.length && <p className="small">Пока никто не отметился.</p>}
-        {POSITION_GROUPS.map(({ position, title, icon }) => {
-          const players = attending.filter((entry) => guestPosition(entry) === position);
-          if (!players.length) return null;
-          return (
-            <div className="publicRsvp__group" key={position}>
-              <h3>{icon} {title} · {position}</h3>
-              <ul>
-                {players.map((entry, index) => (
-                  <li key={index}>{entry.name}{entry.is_self && <span className="badgeMini">Вы</span>}</li>
-                ))}
-              </ul>
-            </div>
-          );
-        })}
-      </section>
-      {current === "no" && (
-        <section className="card" aria-label="Не буду">
-          <h2>Не буду</h2>
-          <div className="row">{player.name} <span className="badgeMini">Вы</span></div>
-        </section>
-      )}
+      <RsvpStatusBlock title="Буду" tone="yes" list={list} me={self} preserveOrder />
+      {current === "no" && <RsvpStatusBlock title="Не буду" tone="no" me={self} list={[{
+        ...self, display_name: player.name, position: guestPosition(player), jersey_number: player.jersey_number,
+      }]} />}
     </>
   );
 }
@@ -68,6 +109,7 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [now, setNow] = useState(Date.now);
   const [expired, setExpired] = useState(false);
   const guest = info?.guest_game_access;
@@ -115,15 +157,17 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
       setInfo(null);
       setError(ACCESS_ERRORS[reason]);
     } else if (reason === "game_closed") {
-      setInfo((previous) => previous && { ...previous, can_vote: false });
+      setInfo((previous) => previous && { ...previous, can_vote: false, can_edit_profile: false });
       if (!guest) setError("Приём отметок закрыт.");
+    } else if (reason === "bad_guest_profile") {
+      setError("Проверьте имя, позицию и оценки от 1 до 10.");
     } else {
-      setError("Не удалось обновить страницу игры. Попробуйте ещё раз.");
+      setError("Не удалось сохранить изменения. Попробуйте ещё раз.");
     }
   }
 
   async function vote(status, event) {
-    if (busy || (guest && !info.can_vote)) return;
+    if (busy || (guest && (!info.can_vote || Date.now() >= startsAt || info.current_status === status))) return;
     const origin = event?.currentTarget?.getBoundingClientRect();
     setBusy(true);
     setError("");
@@ -148,12 +192,62 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
     }
   }
 
+  async function saveProfile(profile) {
+    if (busy || !info?.can_edit_profile || Date.now() >= startsAt) return;
+    setBusy(true);
+    setError("");
+    setDone(false);
+    try {
+      const result = await apiPost("/api/public/rsvp/profile", { token, ...profile });
+      if (!result?.ok) throw responseError(result);
+      const updated = await apiGet(infoPath);
+      if (!updated?.ok) throw responseError(updated);
+      setNow(Date.now());
+      setInfo(updated);
+      setEditing(false);
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const current = info?.current_status || "maybe";
   const canVote = guest ? info.can_vote && now < startsAt : !done;
 
+  if (guest && !expired) {
+    const canEdit = info.can_edit_profile && canVote;
+    return (
+      <main className="publicRsvp publicRsvp--guest">
+        <header className="guestProfile">
+          <img src={playerAvatar} className="guestProfile__avatar" width="88" height="88" alt="" />
+          <h1>{info.player.name}</h1>
+          <span className="guestProfile__position">{POSITION_GROUPS.find(({ position }) => position === guestPosition(info.player))?.title}</span>
+          {canEdit && !editing && (
+            <button type="button" className="btn secondary" disabled={busy} onClick={() => {
+              setError("");
+              setEditing(true);
+            }}>Редактировать</button>
+          )}
+        </header>
+        {canEdit && editing && <GuestProfileForm info={info} busy={busy} onSave={saveProfile} onCancel={() => {
+          setError("");
+          setEditing(false);
+        }} />}
+        {error && <p role="alert">{error}</p>}
+        <GameDetailTop game={info.game} when={gameDate.format(new Date(info.game.starts_at))}
+          status={canVote ? "Запланирована" : "Приём отметок закрыт"}
+          myRsvp={current} locked={!canVote} lockedText="Приём отметок закрыт."
+          busy={busy} onRsvp={vote} />
+        {done && <p className="small" role="status">Отметка сохранена.</p>}
+        <GuestRoster attending={info.attending} player={info.player} current={current} />
+      </main>
+    );
+  }
+
   return (
     <main className="publicRsvp">
-      <h1>{guest ? "Гостевой доступ к игре" : "Отметка на игру"}</h1>
+      <h1>Отметка на игру</h1>
       {loading && <p role="status">Загружаю…</p>}
       {expired && <p role="status">{ACCESS_ERRORS.token_expired}</p>}
       {error && !expired && <p role="alert">{error}</p>}
@@ -166,19 +260,17 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
             <div className="publicRsvp__player">
               <strong>{info.player.name}</strong>
               {info.player.jersey_number != null && <span>№ {info.player.jersey_number}</span>}
-              {guest && <span className="badgeMini">{POSITION_GROUPS.find(({ position }) => position === guestPosition(info.player))?.title}</span>}
             </div>
             <p>Ваша отметка · <strong>{STATUS_LABELS[current]}</strong></p>
             {canVote ? (
               <div className="publicRsvp__actions">
-                <button className="btn" disabled={busy || (guest && current === "yes")} onClick={(event) => vote("yes", event)}>Буду</button>
-                <button className="btn secondary" disabled={busy || (guest && current === "no")} onClick={(event) => vote("no", event)}>Не буду</button>
-                {!guest && <button className="btn secondary" disabled={busy} onClick={(event) => vote("maybe", event)}>Сбросить</button>}
+                <button className="btn" disabled={busy} onClick={(event) => vote("yes", event)}>Буду</button>
+                <button className="btn secondary" disabled={busy} onClick={(event) => vote("no", event)}>Не буду</button>
+                <button className="btn secondary" disabled={busy} onClick={(event) => vote("maybe", event)}>Сбросить</button>
               </div>
-            ) : guest && <p className="small">Приём отметок закрыт.</p>}
+            ) : null}
             {done && <p className="small" role="status">Отметка сохранена.</p>}
           </section>
-          {guest && <GuestRoster attending={info.attending} player={info.player} current={current} />}
         </>
       )}
     </main>

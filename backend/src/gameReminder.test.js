@@ -43,6 +43,7 @@ test("PostgreSQL: RSVP edits update the same standard Telegram message", {
     await tx(`
       CREATE TEMP TABLE games (id INT, starts_at TIMESTAMPTZ, location TEXT);
       CREATE TEMP TABLE players (tg_id BIGINT, display_name TEXT, first_name TEXT, username TEXT, position TEXT, disabled BOOLEAN);
+      CREATE TEMP TABLE guest_game_profiles (game_id INT, tg_id BIGINT, display_name TEXT, position TEXT);
       CREATE TEMP TABLE rsvps (game_id INT, tg_id BIGINT, status TEXT, pos_override TEXT, status_changed_at TIMESTAMPTZ);
       CREATE TEMP TABLE bot_messages (id BIGINT, chat_id BIGINT, message_id BIGINT, kind TEXT, text TEXT, reply_markup JSONB, meta JSONB, deleted_at TIMESTAMPTZ, delete_reason TEXT, parse_mode TEXT);
       INSERT INTO games VALUES (10, NOW(), 'Арена');

@@ -49,13 +49,14 @@ export function formatGameReminder({ when, location, players }) {
 
 export async function loadReminderPlayers(q, gameId) {
   const { rows } = await q(
-    `SELECT COALESCE(NULLIF(BTRIM(p.display_name), ''),
+    `SELECT COALESCE(gp.display_name, NULLIF(BTRIM(p.display_name), ''),
                      NULLIF(BTRIM(p.first_name), ''),
                      NULLIF(BTRIM(p.username), ''), p.tg_id::text) AS name,
-            COALESCE(r.pos_override, p.position) AS position
+            COALESCE(r.pos_override, gp.position, p.position) AS position
      FROM rsvps r JOIN players p ON p.tg_id=r.tg_id
+     LEFT JOIN guest_game_profiles gp ON gp.game_id=r.game_id AND gp.tg_id=r.tg_id
      WHERE r.game_id=$1 AND r.status='yes' AND p.disabled=FALSE
-     ORDER BY CASE COALESCE(r.pos_override, p.position)
+     ORDER BY CASE COALESCE(r.pos_override, gp.position, p.position)
                 WHEN 'G' THEN 1 WHEN 'D' THEN 2 ELSE 3 END,
               r.status_changed_at ASC NULLS LAST, name, p.tg_id`,
     [gameId],

@@ -135,6 +135,15 @@ export default function GameGuestEditor({
             </span>
           </summary>
           <div className="gsDisclosure__body">
+            {draft.self_ratings && (
+              <div className="small">
+                <p>Самооценка гостя</p>
+                <p>{Object.entries(skills).map(([key, label]) => `${label}: ${draft.self_ratings[key]}`).join(" · ")}</p>
+                <button className="btn secondary" type="button" disabled={busy} onClick={() =>
+                  setDraft((previous) => ({ ...previous, ...previous.self_ratings }))
+                }>Перенести в оценки администратора</button>
+              </div>
+            )}
             <div className="gsFieldGrid">
               {Object.entries(skills).map(([key, label]) => (
                 <label className="gsField" key={key}>
