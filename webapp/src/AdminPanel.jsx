@@ -707,7 +707,7 @@ async function createRsvpLink(tg_id) {
 
     const url =
       r?.url ||
-      (token ? `${window.location.origin}/rsvp?t=${encodeURIComponent(token)}` : "");
+      (token ? `${window.location.origin}/?rsvp=${encodeURIComponent(token)}` : "");
 
     if (!url) {
       setTokenMsg("❌ Токен создан, но URL пустой (проверь PUBLIC_WEB_URL/WEB_APP_URL на бэке)");

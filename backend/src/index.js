@@ -6503,7 +6503,7 @@ app.post("/api/admin/rsvp-tokens", async (req, res) => {
     if (result.reason) return res.status(400).json({ ok: false, reason: result.reason });
 
     const base = publicBaseUrl();
-    const url = base ? `${base}/rsvp?t=${encodeURIComponent(result.token.token)}` : null;
+    const url = base ? `${base}/?rsvp=${encodeURIComponent(result.token.token)}` : null;
     res.json({ ok: true, token: result.token, url });
   } catch (e) {
     console.error("rsvp-tokens failed:", e);
@@ -6545,7 +6545,7 @@ app.get("/api/admin/rsvp-tokens", async (req, res) => {
   const base = publicBaseUrl();
   const tokens = r.rows.map((x) => ({
     ...x,
-    url: base ? `${base}/rsvp?t=${encodeURIComponent(x.token)}` : null,
+    url: base ? `${base}/?rsvp=${encodeURIComponent(x.token)}` : null,
     player_name: displayPlayerName(x),
   }));
 

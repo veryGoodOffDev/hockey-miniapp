@@ -17,7 +17,7 @@ const gameDate = new Intl.DateTimeFormat("ru-RU", {
 
 function getTokenFromUrl() {
   const params = new URLSearchParams(window.location.search);
-  return (params.get("t") || params.get("token") || "").trim();
+  return (params.get("rsvp") || params.get("t") || params.get("token") || "").trim();
 }
 
 function responseError(result) {

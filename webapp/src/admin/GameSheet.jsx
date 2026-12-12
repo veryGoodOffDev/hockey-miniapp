@@ -573,7 +573,7 @@ export default function GameSheet({
       const url =
         r?.url ||
         (token
-          ? `${window.location.origin}/rsvp?t=${encodeURIComponent(token)}`
+          ? `${window.location.origin}/?rsvp=${encodeURIComponent(token)}`
           : "");
       if (!url) {
         setTokenMsg(

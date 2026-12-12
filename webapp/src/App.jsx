@@ -11,7 +11,9 @@ export default function App() {
   useEffect(() => {
     document.getElementById("startup-splash")?.remove();
   }, []);
-  if (window.location.pathname.startsWith("/rsvp")) {
+  const { pathname, search } = window.location;
+  const hasRsvpInvite = pathname === "/" && new URLSearchParams(search).has("rsvp");
+  if (hasRsvpInvite || pathname === "/rsvp" || pathname === "/rsvp/") {
     return <PublicRsvpPage apiGet={apiGet} apiPost={apiPost} />;
   }
   return (
