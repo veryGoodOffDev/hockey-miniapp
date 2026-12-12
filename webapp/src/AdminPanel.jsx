@@ -716,12 +716,15 @@ async function createRsvpLink(tg_id) {
     }
 
     setTokenUrl(url);
+    const expiryNote = r?.token?.guest_game_access
+      ? " Действует до 4 часов после окончания игры."
+      : "";
 
     try {
       await navigator.clipboard?.writeText?.(url);
-      setTokenMsg("✅ Ссылка готова и (возможно) скопирована");
+      setTokenMsg("✅ Ссылка готова и (возможно) скопирована." + expiryNote);
     } catch {
-      setTokenMsg("✅ Ссылка готова (скопируй вручную ниже)");
+      setTokenMsg("✅ Ссылка готова (скопируй вручную ниже)." + expiryNote);
     }
   } catch (e) {
     setTokenMsg("❌ Не удалось создать ссылку (ошибка запроса)");

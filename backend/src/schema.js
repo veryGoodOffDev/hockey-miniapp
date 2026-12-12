@@ -670,6 +670,7 @@ await q(`ALTER TABLE jersey_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP
     );
   `);
 
+  await q(`ALTER TABLE rsvp_tokens ADD COLUMN IF NOT EXISTS guest_game_access BOOLEAN NOT NULL DEFAULT FALSE`);
   await q(`CREATE INDEX IF NOT EXISTS idx_rsvp_tokens_game_id ON rsvp_tokens(game_id);`);
   await q(`CREATE INDEX IF NOT EXISTS idx_rsvp_tokens_tg_id ON rsvp_tokens(tg_id);`);
   await q(`CREATE INDEX IF NOT EXISTS idx_rsvp_tokens_expires_at ON rsvp_tokens(expires_at);`);

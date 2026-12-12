@@ -265,7 +265,8 @@ if (LOG_HTTP) {
     const t0 = performance.now();
     res.on("finish", () => {
       const ms = performance.now() - t0;
-      console.log(`[HTTP] ${req.method} ${req.originalUrl} -> ${res.statusCode} ${ms.toFixed(1)}ms`);
+      const url = /^\/api\/public\/rsvp\/info\/?$/i.test(req.path) ? req.path : req.originalUrl;
+      console.log(`[HTTP] ${req.method} ${url} -> ${res.statusCode} ${ms.toFixed(1)}ms`);
     });
     next();
   });
@@ -318,7 +319,9 @@ app.options("*", cors());
 
 
 app.use(async (req, res, next) => {
-  if (req.method === "OPTIONS") return next();
+  if (req.method === "OPTIONS" ||
+      (req.method === "GET" && req.path === "/api/public/rsvp/info") ||
+      (req.method === "POST" && req.path === "/api/public/rsvp")) return next();
 
   const authHeader = String(req.header("authorization") || "");
   const initData = req.header("x-telegram-init-data");
@@ -783,19 +786,24 @@ function publicBaseUrl() {
   return ""; // если пусто — просто вернём токен, а ссылку соберёшь руками
 }
 
+const guestAccessEndsSql = `${gameEndSql("g")} + INTERVAL '4 hours'`;
+const rsvpExpirySql = `CASE WHEN t.guest_game_access
+  THEN LEAST(t.expires_at, ${guestAccessEndsSql}) ELSE t.expires_at END`;
+
 async function getTokenRowForUpdate(tx, token) {
   // token row + game + player, под транзакцией (FOR UPDATE на token)
   const r = await tx(
     `
     SELECT
-      t.*,
+      t.*, ${rsvpExpirySql} AS effective_expiry,
       g.starts_at, g.location, g.status AS game_status,
       p.display_name, p.first_name, p.username, p.disabled, p.player_kind
     FROM rsvp_tokens t
     JOIN games g ON g.id = t.game_id
     JOIN players p ON p.tg_id = t.tg_id
     WHERE t.token = $1
-    FOR UPDATE
+    FOR UPDATE OF t
+    FOR SHARE OF g, p
     `,
     [token]
   );
@@ -6288,6 +6296,7 @@ app.post("/api/rsvp/bulk", async (req, res) => {
 });
 
 app.get("/api/public/rsvp/info", async (req, res) => {
+  res.set("Cache-Control", "no-store");
   const token = String(req.query.token || req.query.t || "").trim();
   if (!token) return res.status(400).json({ ok: false, reason: "no_token" });
 
@@ -6296,14 +6305,15 @@ app.get("/api/public/rsvp/info", async (req, res) => {
       `
       SELECT
         t.id, t.token, t.game_id, t.tg_id,
-        t.expires_at, t.max_uses, t.used_count, t.created_at,
+        ${rsvpExpirySql} AS expires_at, t.max_uses, t.used_count, t.guest_game_access,
 
         g.starts_at, g.location, g.status AS game_status, g.video_url,
 
         p.display_name, p.first_name, p.username, p.position, p.jersey_number,
         p.disabled, p.player_kind,
 
-        rsvp.status AS current_status
+        rsvp.status AS current_status,
+        CASE WHEN rsvp.status='yes' THEN COALESCE(rsvp.pos_override, p.position) ELSE p.position END AS game_position
       FROM rsvp_tokens t
       JOIN games g ON g.id = t.game_id
       JOIN players p ON p.tg_id = t.tg_id
@@ -6328,6 +6338,28 @@ app.get("/api/public/rsvp/info", async (req, res) => {
     }
     if (row.game_status === "cancelled") {
       return res.status(403).json({ ok: false, reason: "game_cancelled" });
+    }
+
+    if (row.guest_game_access) {
+      const { rows: attending } = await q(
+        `SELECT ${sqlPlayerName("p")} AS name,
+                COALESCE(r.pos_override, p.position) AS position,
+                r.tg_id=$2 AS is_self
+         FROM rsvps r JOIN players p ON p.tg_id=r.tg_id
+         WHERE r.game_id=$1 AND r.status='yes' AND p.disabled=FALSE
+         ORDER BY r.status_changed_at NULLS LAST, name, r.tg_id`,
+        [row.game_id, row.tg_id],
+      );
+      return res.json({
+        ok: true,
+        guest_game_access: true,
+        game: { id: row.game_id, starts_at: row.starts_at, location: row.location },
+        player: { name: displayPlayerName(row), position: row.game_position, jersey_number: row.jersey_number },
+        current_status: row.current_status || "maybe",
+        can_vote: now < new Date(row.starts_at).getTime(),
+        limits: { expires_at: row.expires_at },
+        attending,
+      });
     }
 
     res.json({
@@ -6362,6 +6394,7 @@ app.get("/api/public/rsvp/info", async (req, res) => {
 
 
 app.post("/api/public/rsvp", async (req, res) => {
+  res.set("Cache-Control", "no-store");
   const b = req.body || {};
   const token = String(b.token || b.t || "").trim();
   const status = String(b.status || "").trim(); // yes|no|maybe
@@ -6377,7 +6410,7 @@ app.post("/api/public/rsvp", async (req, res) => {
       if (!row) return { code: 404, reason: "token_not_found" };
 
       const now = Date.now();
-      if (row.expires_at && new Date(row.expires_at).getTime() <= now) {
+      if (row.effective_expiry && new Date(row.effective_expiry).getTime() <= now) {
         return { code: 410, reason: "token_expired" };
       }
       if (row.max_uses > 0 && row.used_count >= row.max_uses) {
@@ -6386,7 +6419,11 @@ app.post("/api/public/rsvp", async (req, res) => {
       if (row.disabled) return { code: 410, reason: "player_disabled" };
       if (row.game_status === "cancelled") return { code: 403, reason: "game_cancelled" };
       if (!row.starts_at) return { code: 404, reason: "game_not_found" };
-      if (new Date(row.starts_at).getTime() < now) return { code: 403, reason: "game_closed" };
+      if (new Date(row.starts_at).getTime() <= now) return { code: 403, reason: "game_closed" };
+
+      if (row.guest_game_access && status === "maybe") {
+        return { code: 400, reason: "bad_status" };
+      }
 
       if (status === "maybe") {
         await tx("DELETE FROM rsvps WHERE game_id=$1 AND tg_id=$2", [row.game_id, row.tg_id]);
@@ -6417,47 +6454,58 @@ app.post("/api/public/rsvp", async (req, res) => {
 
 app.post("/api/admin/rsvp-tokens", async (req, res) => {
   try {
-  const user = req.webappUser || requireWebAppAuth(req, res);
-  if (!user) return;
-  if (!(await requireGroupMember(req, res, user))) return;
-  if (!(await requireAdminAsync(req, res, user))) return;
+    const user = req.webappUser || requireWebAppAuth(req, res);
+    if (!user || !(await requireGroupMember(req, res, user))) return;
+    if (!(await requireAdminAsync(req, res, user))) return;
 
-  const b = req.body || {};
-  const game_id = Number(b.game_id);
-  const tg_id = Number(b.tg_id);
+    const b = req.body || {};
+    const gameId = Number(b.game_id);
+    const playerId = Number(b.tg_id);
+    if (!Number.isSafeInteger(gameId) || gameId <= 0 ||
+        !Number.isSafeInteger(playerId) || !playerId) {
+      return res.status(400).json({ ok: false, reason: "bad_params" });
+    }
+    const maxUses = Number.isFinite(Number(b.max_uses)) ? Math.max(0, Math.trunc(Number(b.max_uses))) : 0;
+    const expiresHours = Number.isFinite(Number(b.expires_hours)) ? Math.max(1, Math.trunc(Number(b.expires_hours))) : 168;
+    const result = await withTransaction(async (tx) => {
+      // Serialize issuance so concurrent requests cannot leave two links active.
+      await tx("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`rsvp-link:${gameId}:${playerId}`]);
+      const { rows: [game] } = await tx(
+        `SELECT g.status, ${guestAccessEndsSql} AS guest_expiry FROM games g WHERE g.id=$1`,
+        [gameId],
+      );
+      if (!game) return { reason: "bad_game_id" };
+      const { rows: [player] } = await tx(
+        "SELECT player_kind, disabled FROM players WHERE tg_id=$1", [playerId],
+      );
+      if (!player || player.disabled) return { reason: "bad_player_id" };
 
-  const max_uses = Number.isFinite(Number(b.max_uses)) ? Math.max(0, Math.trunc(Number(b.max_uses))) : 0; // 0=unlimited
-  const expires_hours = Number.isFinite(Number(b.expires_hours)) ? Math.max(1, Math.trunc(Number(b.expires_hours))) : 168; // 7 дней
+      const guestAccess = player.player_kind === "guest";
+      const now = Date.now();
+      if (guestAccess && (game.status === "cancelled" || new Date(game.guest_expiry).getTime() <= now)) {
+        return { reason: "game_closed" };
+      }
+      const expiresAt = guestAccess ? null : new Date(now + expiresHours * 3600000);
+      await tx(
+        `UPDATE rsvp_tokens SET expires_at=NOW() - INTERVAL '1 minute'
+         WHERE game_id=$1 AND tg_id=$2 AND (expires_at IS NULL OR expires_at > NOW())`,
+        [gameId, playerId],
+      );
+      const { rows: [token] } = await tx(
+        `INSERT INTO rsvp_tokens(token, game_id, tg_id, created_by, expires_at, max_uses, guest_game_access)
+         VALUES($1,$2,$3,$4,$5,$6,$7)
+         RETURNING id, token, expires_at, max_uses, used_count, guest_game_access`,
+        [makeToken(), gameId, playerId, user.id, expiresAt, guestAccess ? 0 : maxUses, guestAccess],
+      );
+      if (guestAccess) token.expires_at = game.guest_expiry;
+      return { token };
+    });
+    if (result.reason) return res.status(400).json({ ok: false, reason: result.reason });
 
-  if (!game_id || !tg_id) return res.status(400).json({ ok: false, reason: "bad_params" });
-
-  const gr = await q(`SELECT id FROM games WHERE id=$1`, [game_id]);
-  if (!gr.rows[0]) return res.status(400).json({ ok: false, reason: "bad_game_id" });
-
-  const pr = await q(`SELECT tg_id FROM players WHERE tg_id=$1`, [tg_id]);
-  if (!pr.rows[0]) return res.status(400).json({ ok: false, reason: "bad_player_id" });
-
-  const token = makeToken();
-  const expires_at = new Date(Date.now() + expires_hours * 3600 * 1000).toISOString();
-  await q(
-    `UPDATE rsvp_tokens
-     SET expires_at = NOW() - INTERVAL '1 minute'
-     WHERE game_id=$1 AND tg_id=$2
-       AND (expires_at IS NULL OR expires_at > NOW())`,
-    [game_id, tg_id]
-  );
-  const ins = await q(
-    `INSERT INTO rsvp_tokens(token, game_id, tg_id, created_by, expires_at, max_uses)
-     VALUES($1,$2,$3,$4,$5,$6)
-     RETURNING id, token, expires_at, max_uses, used_count`,
-    [token, game_id, tg_id, user.id, expires_at, max_uses]
-  );
-
-  const base = publicBaseUrl();
-  const url = base ? `${base}/rsvp?t=${encodeURIComponent(token)}` : null;
-
-  res.json({ ok: true, token: ins.rows[0], url });
-    } catch (e) {
+    const base = publicBaseUrl();
+    const url = base ? `${base}/rsvp?t=${encodeURIComponent(result.token.token)}` : null;
+    res.json({ ok: true, token: result.token, url });
+  } catch (e) {
     console.error("rsvp-tokens failed:", e);
     res.status(500).json({ ok: false, reason: "server_error" });
   }
@@ -6481,7 +6529,7 @@ app.get("/api/admin/rsvp-tokens", async (req, res) => {
   const r = await q(
     `
     SELECT
-      t.id, t.token, t.game_id, t.tg_id, t.created_at, t.expires_at, t.max_uses, t.used_count, t.last_used_at,
+      t.id, t.token, t.game_id, t.tg_id, t.created_at, ${rsvpExpirySql} AS expires_at, t.guest_game_access, t.max_uses, t.used_count, t.last_used_at,
       g.starts_at, g.location,
       p.display_name, p.first_name, p.username, p.player_kind
     FROM rsvp_tokens t
