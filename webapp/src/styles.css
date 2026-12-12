@@ -5459,7 +5459,13 @@ button.rsvpRoster__player { cursor: pointer; }
 .publicRsvp--guest {
   min-height: 100dvh;
   align-content: start;
-  color: #e8f2ff;
+  color-scheme: dark;
+  --tg-text: #e8f2ff;
+  --tg-hint: #acc9e7;
+  --tg-btn: #2563eb;
+  --tg-btn-text: #fff;
+  --border: #50769c;
+  color: var(--tg-text);
   background: linear-gradient(170deg, #10243c, #0d1728 42%);
   border-inline: 1px solid #47749e55;
 }
@@ -5478,8 +5484,25 @@ button.rsvpRoster__player { cursor: pointer; }
   border: 2px solid #79baff;
   background: #19304b;
 }
-.guestProfile__position { color: #acc9e7; font-size: 13px; }
+.guestProfile__position { color: var(--tg-hint); font-size: 13px; }
 .guestProfile .btn { margin-top: 4px; }
+.publicRsvp--guest .guestProfile .btn,
+.publicRsvp--guest .guestProfileForm .btn {
+  min-height: 44px;
+}
+.publicRsvp--guest .btn.secondary {
+  color: var(--tg-text);
+  background: #203954;
+  border-color: #6389ae;
+}
+@media (hover: hover) {
+  .publicRsvp--guest .btn.secondary:not(:disabled):hover { background: #2a496b; }
+}
+.publicRsvp--guest .btn:focus-visible {
+  outline: 2px solid #8bc7ff;
+  outline-offset: 3px;
+}
+.publicRsvp--guest [role="alert"] { color: #ffb4bc; }
 .guestProfileForm {
   display: grid;
   gap: 12px;
@@ -5488,8 +5511,28 @@ button.rsvpRoster__player { cursor: pointer; }
   border-radius: 16px;
   background: #14283f;
 }
-.guestProfileForm label { display: grid; gap: 5px; font-size: 13px; }
-.guestProfileForm input, .guestProfileForm select { width: 100%; min-width: 0; }
+.guestProfileForm label {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  color: #d3e5f8;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.guestProfileForm input,
+.guestProfileForm select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  background: #0e1e32;
+  color: var(--tg-text);
+  font-size: 16px;
+}
+.guestProfileForm input:focus,
+.guestProfileForm select:focus {
+  border-color: #8bc7ff;
+  box-shadow: 0 0 0 2px #8bc7ff45;
+}
 .guestProfileForm fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .guestProfileForm legend { font-weight: 700; }
 .guestProfileForm__ratings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
