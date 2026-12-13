@@ -14,7 +14,6 @@ const STATUS_LABELS = { yes: "Буду", no: "Не буду", maybe: "Не от�
 const ACCESS_ERRORS = {
   no_token: "В ссылке нет кода доступа.",
   token_not_found: "Ссылка недействительна.",
-  token_expired: "Срок действия ссылки истёк.",
   token_used_up: "Лимит отметок по этой ссылке исчерпан.",
   game_cancelled: "Игра отменена.",
   player_disabled: "Доступ по этой ссылке закрыт.",
@@ -130,7 +129,9 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
         }
       } catch (e) {
         if (!controller.signal.aborted) {
-          setError(ACCESS_ERRORS[e?.data?.reason] || "Не удалось открыть ссылку. Попробуйте обновить страницу.");
+          const reason = e?.data?.reason;
+          if (reason === "token_expired") setExpired(true);
+          else setError(ACCESS_ERRORS[reason] || "Не удалось открыть ссылку. Попробуйте обновить страницу.");
         }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -154,7 +155,10 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
 
   function handleError(e) {
     const reason = e?.data?.reason;
-    if (ACCESS_ERRORS[reason]) {
+    if (reason === "token_expired") {
+      setInfo(null);
+      setExpired(true);
+    } else if (ACCESS_ERRORS[reason]) {
       setInfo(null);
       setError(ACCESS_ERRORS[reason]);
     } else if (reason === "game_closed") {
@@ -216,7 +220,19 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
   const current = info?.current_status || "maybe";
   const canVote = guest ? info.can_vote && now < startsAt : !done;
 
-  if (guest && !expired) {
+  if (expired) {
+    return (
+      <main className="publicRsvp publicRsvp--expired">
+        <section className="publicRsvpExpired" aria-labelledby="expired-invitation-title" role="status">
+          <span className="publicRsvpExpired__icon" aria-hidden="true">⌛</span>
+          <h1 id="expired-invitation-title">Ой, ссылка протухла!</h1>
+          <p>Попроси у того, кто пригласил тебя, свежую ссылку.</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (guest) {
     const canEdit = info.can_edit_profile && canVote;
     const finished = now >= endsAt;
     return (
@@ -251,9 +267,8 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
     <main className="publicRsvp">
       <h1>Отметка на игру</h1>
       {loading && <p role="status">Загружаю…</p>}
-      {expired && <p role="status">{ACCESS_ERRORS.token_expired}</p>}
-      {error && !expired && <p role="alert">{error}</p>}
-      {info && !expired && (
+      {error && <p role="alert">{error}</p>}
+      {info && (
         <>
           <section className="card" aria-label="Детали игры">
             <h2>Игра</h2>

@@ -5537,3 +5537,39 @@ button.rsvpRoster__player { cursor: pointer; }
 .guestProfileForm legend { font-weight: 700; }
 .guestProfileForm__ratings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .guestProfileForm .publicRsvp__actions { margin-top: 0; }
+
+.publicRsvp--expired {
+  min-height: 100dvh;
+  place-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 24px clamp(16px, 5vw, 36px);
+}
+.publicRsvpExpired {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: clamp(24px, 7vw, 36px) 20px;
+  border: 1px solid #6c98c5;
+  border-radius: 22px;
+  background: linear-gradient(145deg, #193450, #10243b);
+  box-shadow: 0 16px 40px #030e20a6;
+  text-align: center;
+  color: #f3f8ff;
+}
+.publicRsvpExpired__icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border: 1px solid #608bb5;
+  border-radius: 16px;
+  background: #294d71;
+  font-size: 24px;
+}
+.publicRsvpExpired p {
+  margin: 0;
+  max-width: 32ch;
+  color: #d3e6fb;
+  font-size: 16px;
+  line-height: 1.5;
+}
