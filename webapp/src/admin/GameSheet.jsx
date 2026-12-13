@@ -61,6 +61,16 @@ function SettingsIcon({ name }) {
   );
 }
 
+function videoPayload(videos) {
+  const entries = videos.map(({ url, title }) => ({ url: url.trim(), title: title.trim() }))
+    .filter(({ url }) => url);
+  return {
+    video_url: entries[0]?.url || "",
+    video_urls: entries.map(({ url }) => url),
+    video_titles: entries.map(({ title }) => title),
+  };
+}
+
 export default function GameSheet({
   open,
   game, // объект игры, по которому открываем
@@ -221,7 +231,8 @@ export default function GameSheet({
       location: game.location || "",
       date: dt.date,
       time: dt.time,
-      video_urls: game.video_urls?.length ? [...game.video_urls] : [game.video_url || ""],
+      videos: (game.video_urls?.length ? game.video_urls : [game.video_url || ""])
+        .map(url => ({ url, title: game.video_titles?.[url] || "" })),
       geo_lat: game.geo_lat == null ? "" : String(game.geo_lat),
       geo_lon: game.geo_lon == null ? "" : String(game.geo_lon),
       geo_address: game.geo_address || "",
@@ -281,14 +292,14 @@ export default function GameSheet({
   async function sendVideoNotify() {
     if (!gameDraft?.id) return;
 
-    const videoUrls = gameDraft.video_urls.map((url) => url.trim()).filter(Boolean);
-    if (!videoUrls.length) return notify("Добавьте ссылку на видео");
+    const payload = videoPayload(gameDraft.videos);
+    if (!payload.video_urls.length) return notify("Добавьте ссылку на видео");
 
     let updated = false;
     const ok = await runOp("send video notify", async () => {
       const r = await apiPost("/api/admin/games/video/send", {
         game_id: gameDraft.id,
-        video_urls: videoUrls,
+        ...payload,
         silent: !!videoNotifySilent,
       });
       if (!r?.ok) throw new Error(r?.reason || "video_send_failed");
@@ -883,8 +894,7 @@ export default function GameSheet({
         duration_minutes: duration,
         location: gameDraft.location,
         status: gameDraft.status,
-        video_urls: gameDraft.video_urls.map((url) => url.trim()).filter(Boolean),
-        video_url: gameDraft.video_urls.find((url) => url.trim())?.trim() || "",
+        ...videoPayload(gameDraft.videos),
         notice_text: notice,
         info_text: info,
         geo_lat,
@@ -1284,32 +1294,40 @@ export default function GameSheet({
                   </span>
                 </summary>
                 <div className="gsDisclosure__body">
-                  {gameDraft.video_urls.map((url, index) => (
+                  {gameDraft.videos.map(({ url, title }, index) => (
                     <div className="gsVideoRow" key={index}>
-                      <label className="gsField">
-                        {gameDraft.video_urls.length === 1 ? "Ссылка на видео" : `Ссылка на видео ${index + 1}`}
-                        <input
-                          className="input"
-                          type="url"
-                          value={url}
-                          placeholder="https://www.youtube.com/watch?v=…"
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            setGameDraft((draft) => ({
-                              ...draft, video_urls: draft.video_urls.map((item, i) => i === index ? value : item),
-                            }));
-                          }}
-                        />
-                      </label>
-                      {gameDraft.video_urls.length > 1 && <button className="btn secondary" type="button"
+                      <div className="gsVideoRow__fields">
+                        <label className="gsField">
+                          {gameDraft.videos.length === 1 ? "Ссылка на видео" : `Ссылка на видео ${index + 1}`}
+                          <input className="input" type="url" value={url}
+                            placeholder="https://www.youtube.com/watch?v=…"
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setGameDraft((draft) => ({
+                                ...draft, videos: draft.videos.map((item, i) => i === index ? { ...item, url: value } : item),
+                              }));
+                            }} />
+                        </label>
+                        <label className="gsField">
+                          {gameDraft.videos.length === 1 ? "Название видео" : `Название видео ${index + 1}`}
+                          <input className="input" value={title} maxLength={80} placeholder="Например, первый период"
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setGameDraft((draft) => ({
+                                ...draft, videos: draft.videos.map((item, i) => i === index ? { ...item, title: value } : item),
+                              }));
+                            }} />
+                        </label>
+                      </div>
+                      {gameDraft.videos.length > 1 && <button className="btn secondary" type="button"
                         onClick={() => setGameDraft((draft) => ({
-                          ...draft, video_urls: draft.video_urls.filter((_, i) => i !== index),
+                          ...draft, videos: draft.videos.filter((_, i) => i !== index),
                         }))}
                         aria-label={`Убрать ссылку на видео ${index + 1}`}>Убрать</button>}
                     </div>
                   ))}
-                  <button className="btn secondary" type="button" disabled={gameDraft.video_urls.length >= 10}
-                    onClick={() => setGameDraft((draft) => ({ ...draft, video_urls: [...draft.video_urls, ""] }))}>
+                  <button className="btn secondary" type="button" disabled={gameDraft.videos.length >= 10}
+                    onClick={() => setGameDraft((draft) => ({ ...draft, videos: [...draft.videos, { url: "", title: "" }] }))}>
                     Добавить ещё видео
                   </button>
                   <label className="gsCheck">
@@ -1324,7 +1342,7 @@ export default function GameSheet({
                     className="btn secondary"
                     type="button"
                     onClick={sendVideoNotify}
-                    disabled={creating || opBusy || !gameDraft.video_urls.some((url) => url.trim())}
+                    disabled={creating || opBusy || !gameDraft.videos.some(({ url }) => url.trim())}
                   >
                     Отправить видео в чат
                   </button>

@@ -785,5 +785,6 @@
   align-items: end;
   gap: 8px;
 }
+.gsVideoRow__fields { display: grid; gap: 8px; }
 .gsVideoRow .gsField { margin: 0; }
 .gsVideoRow .btn { min-height: 44px; }

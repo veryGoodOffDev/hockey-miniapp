@@ -753,6 +753,16 @@ function parseGameVideos(body) {
   return [...new Set(urls)];
 }
 
+function parseVideoTitles(body) {
+  if (body.video_titles === undefined) return undefined;
+  const titles = body.video_titles;
+  if (!Array.isArray(body.video_urls) || !Array.isArray(titles) || titles.length !== body.video_urls.length ||
+      titles.some(title => typeof title !== "string" || title.length > 80)) return null;
+  return Object.fromEntries(titles.map((title, index) => [
+    cleanUrl(body.video_urls[index]), title.replace(/\s+/gu, " ").trim(),
+  ]));
+}
+
 function gameVideoUrls(game) {
   return parseGameVideos({ video_urls: game.video_urls?.length ? game.video_urls : undefined, video_url: game.video_url }) || [];
 }
@@ -1032,11 +1042,13 @@ function buildDiscussKb(gameId, count) {
 
 function buildVideoKb(gameId, count, urls, botUsername) {
   const kb = new InlineKeyboard();
-  if (urls.length === 1 && typeof kb.copyText === "function" && urls[0].length <= 256) {
-    kb.copyText("📋 Скопировать ссылку", urls[0]).row();
-  }
   urls.forEach((url, index) => {
-    kb.url(urls.length === 1 ? "▶️ Смотреть видео" : `▶️ Смотреть видео ${index + 1}`, url).row();
+    const number = urls.length === 1 ? "" : ` ${index + 1}`;
+    kb.url(`▶️ Смотреть видео${number}`, url);
+    if (typeof kb.copyText === "function" && url.length <= 256) {
+      kb.copyText(`📋 Копировать${number}`, url);
+    }
+    kb.row();
   });
   const label = count > 0 ? `💬 Обсудить (${count})` : "💬 Обсудить";
   if (botUsername) {
@@ -4476,7 +4488,8 @@ app.post("/api/games", async (req, res) => {
   if (Number.isNaN(d.getTime())) return res.status(400).json({ ok: false, reason: "bad_starts_at" });
 
   const urls = parseGameVideos({ video_url, video_urls: req.body?.video_urls });
-  if (!urls) return res.status(400).json({ ok: false, reason: "bad_video_url" });
+  const videoTitles = parseVideoTitles(req.body || {});
+  if (!urls || videoTitles === null) return res.status(400).json({ ok: false, reason: "bad_video_url" });
 
   const lat = geo_lat === null || geo_lat === "" ? null : Number(geo_lat);
   const lon = geo_lon === null || geo_lon === "" ? null : Number(geo_lon);
@@ -4501,10 +4514,10 @@ if (noticeVal && noticeVal.length > 240) {
 
 
 const ir = await q(
-  `INSERT INTO games(starts_at, location, status, video_url, video_urls, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes)
-   VALUES($1,$2,'scheduled',$3,$4,$5,$6,$7,$8,$9,$10,$11)
-   RETURNING id, starts_at, location, status, video_url, video_urls, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes`,
-  [d.toISOString(), String(location || "").trim(), urls[0] ?? null, JSON.stringify(urls), lat, lon, infoVal, noticeVal, postgame_enabled, defaultAutoNoAtIso(d), duration_minutes]
+  `INSERT INTO games(starts_at, location, status, video_url, video_urls, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes, video_titles)
+   VALUES($1,$2,'scheduled',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+   RETURNING id, starts_at, location, status, video_url, video_urls, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes, video_titles`,
+  [d.toISOString(), String(location || "").trim(), urls[0] ?? null, JSON.stringify(urls), lat, lon, infoVal, noticeVal, postgame_enabled, defaultAutoNoAtIso(d), duration_minutes, JSON.stringify(videoTitles ?? {})]
 );
 
  
@@ -4566,12 +4579,17 @@ app.patch("/api/games/:id", async (req, res) => {
     sets.push(`status=$${i++}`);
     vals.push(String(b.status));
   }
-  const videoChanged = b.video_url !== undefined || b.video_urls !== undefined;
+  const videoChanged = b.video_url !== undefined || b.video_urls !== undefined || b.video_titles !== undefined;
   if (videoChanged) {
     const urls = parseGameVideos(b);
-    if (!urls) return res.status(400).json({ ok: false, reason: "bad_video_url" });
+    const titles = parseVideoTitles(b);
+    if (!urls || titles === null) return res.status(400).json({ ok: false, reason: "bad_video_url" });
     sets.push(`video_url=$${i++}`, `video_urls=$${i++}::jsonb`);
     vals.push(urls[0] ?? null, JSON.stringify(urls));
+    if (titles !== undefined) {
+      sets.push(`video_titles=$${i++}::jsonb`);
+      vals.push(JSON.stringify(titles));
+    }
   }
     // ✅ info_text (длинный блок)
   if (b.info_text !== undefined) {
@@ -6314,7 +6332,7 @@ app.get("/api/public/rsvp/info", async (req, res) => {
         t.id, t.token, t.game_id, t.tg_id,
         ${rsvpExpirySql} AS expires_at, t.max_uses, t.used_count, t.guest_game_access,
 
-        g.starts_at, g.location, g.status AS game_status, g.video_url, g.video_urls,
+        g.starts_at, g.location, g.status AS game_status, g.video_url, g.video_urls, g.video_titles,
         ${gameEndSql("g")} AS ends_at,
 
         p.display_name, p.first_name, p.username, p.position, p.jersey_number,
@@ -6365,7 +6383,7 @@ app.get("/api/public/rsvp/info", async (req, res) => {
         guest_game_access: true,
         game: {
           id: row.game_id, starts_at: row.starts_at, ends_at: row.ends_at,
-          location: row.location, video_urls: gameVideoUrls(row),
+          location: row.location, video_urls: gameVideoUrls(row), video_titles: row.video_titles,
         },
         player: { name: row.guest_name || displayPlayerName(row), position: row.game_position, preferred_position: row.guest_position || row.position, jersey_number: row.jersey_number },
         self_ratings: row.self_ratings,
@@ -6708,11 +6726,11 @@ app.post("/api/admin/teams/send", async (req, res) => {
   }
 });
 
-async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls, preserveLegacy } = {}) {
+async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls, suppliedTitles, preserveLegacy } = {}) {
   return withTransaction(async (tx) => {
     await tx("SELECT pg_advisory_xact_lock(777003, $1::integer)", [gameId]);
     const { rows: [game] } = await tx(
-      "SELECT starts_at, location, video_url, video_urls FROM games WHERE id=$1", [gameId],
+      "SELECT starts_at, location, video_url, video_urls, video_titles FROM games WHERE id=$1", [gameId],
     );
     if (!game) return { code: 404, reason: "game_not_found" };
     const { rows: [previous] } = await tx(
@@ -6736,7 +6754,21 @@ async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls,
     const keyboard = buildVideoKb(gameId, count, urls, botUsername);
     const markup = replyMarkupToJson(keyboard);
     const title = urls.length ? "🎬 Видео игры" : "🎬 Записи игры недоступны";
-    const text = `<b>${title}</b>\n📅 <code>${escapeHtml(formatWhenForGame(game.starts_at))}</code>\n📍 <b>${escapeHtml(String(game.location || "—").slice(0, 500))}</b>`;
+    const titles = suppliedTitles ?? game.video_titles ?? {};
+    const header = `<b>${title}</b>\n📅 <code>${escapeHtml(formatWhenForGame(game.starts_at))}</code>\n📍 <b>${escapeHtml(String(game.location || "—").slice(0, 500))}</b>`;
+    // Keep a URL for every item while respecting Telegram's rendered-text limit.
+    const labels = urls.map((url, index) => titles[url] || `Видео ${index + 1}`);
+    let available = 4096 - header.length - labels.reduce((total, label) => total + label.length + 4, 0);
+    const links = urls.map((url, index) => {
+      const label = escapeHtml(labels[index]);
+      if (url.length > available) {
+        const href = escapeHtml(url).replaceAll('"', "&quot;");
+        return `<a href="${href}">${label}</a>`;
+      }
+      available -= url.length;
+      return `<b>${label}</b>\n<code>${escapeHtml(url)}</code>`;
+    });
+    const text = [header, ...links].join("\n\n");
     const options = { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: keyboard };
     const meta = { game_id: gameId, video_urls: urls, comments_count: count };
     let messageId;
@@ -6762,8 +6794,8 @@ async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls,
       }, tx);
     }
     if (suppliedUrls) {
-      await tx("UPDATE games SET video_url=$2, video_urls=$3::jsonb, updated_at=NOW() WHERE id=$1",
-        [gameId, urls[0] ?? null, JSON.stringify(urls)]);
+      await tx("UPDATE games SET video_url=$2, video_urls=$3::jsonb, video_titles=$4::jsonb, updated_at=NOW() WHERE id=$1",
+        [gameId, urls[0] ?? null, JSON.stringify(urls), JSON.stringify(titles)]);
     }
     return { ok: true, message_id: messageId, updated: !!previous };
   });
@@ -6778,15 +6810,16 @@ app.post("/api/admin/games/video/send", async (req, res) => {
   if (!Number.isSafeInteger(gameId) || gameId <= 0 || gameId > 2147483647) {
     return res.status(400).json({ ok: false, reason: "bad_game_id" });
   }
-  const supplied = body.video_url !== undefined || body.video_urls !== undefined;
+  const supplied = body.video_url !== undefined || body.video_urls !== undefined || body.video_titles !== undefined;
   const suppliedUrls = supplied ? parseGameVideos(body) : undefined;
-  if (supplied && !suppliedUrls) return res.status(400).json({ ok: false, reason: "bad_video_url" });
+  const suppliedTitles = parseVideoTitles(body);
+  if ((supplied && !suppliedUrls) || suppliedTitles === null) return res.status(400).json({ ok: false, reason: "bad_video_url" });
   const chatId = Number(await getSetting("notify_chat_id", null));
   if (!Number.isSafeInteger(chatId) || !chatId) {
     return res.status(400).json({ ok: false, reason: "notify_chat_id_not_set" });
   }
   try {
-    const result = await syncGameVideoPost(gameId, { chatId, silent: !!body.silent, userId: user.id, suppliedUrls });
+    const result = await syncGameVideoPost(gameId, { chatId, silent: !!body.silent, userId: user.id, suppliedUrls, suppliedTitles });
     if (result.reason) return res.status(result.code).json({ ok: false, reason: result.reason });
     return res.json(result);
   } catch (error) {

@@ -170,7 +170,7 @@ export default function GameDetailTop({
                 onClick={() => onVideo(url)}
               >
                 <DetailIcon name="video" />
-                <span>{videoUrls.length === 1 ? "Смотреть видео" : `Смотреть видео ${index + 1}`}</span>
+                <span>{game.video_titles?.[url] || (videoUrls.length === 1 ? "Смотреть видео" : `Смотреть видео ${index + 1}`)}</span>
                 <DetailIcon name="chevron" size={18} />
               </button>
             ))}
