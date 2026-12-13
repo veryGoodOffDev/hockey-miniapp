@@ -5393,7 +5393,8 @@ button.rsvpRoster__player { cursor: pointer; }
 }
 .puckKitBadge__puck {
   position: relative;
-  flex: 0 0 19px;
+  flex: none;
+  width: 19px;
   height: 17px;
   transform: rotate(-24deg);
 }
