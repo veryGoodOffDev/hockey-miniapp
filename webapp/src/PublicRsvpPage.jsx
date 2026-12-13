@@ -114,6 +114,7 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
   const [expired, setExpired] = useState(false);
   const guest = info?.guest_game_access;
   const startsAt = Date.parse(info?.game?.starts_at);
+  const endsAt = Date.parse(info?.game?.ends_at);
   const expiresAt = Date.parse(info?.limits?.expires_at);
 
   useEffect(() => {
@@ -146,10 +147,10 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
       setInfo(null);
       return;
     }
-    const next = startsAt > now ? Math.min(startsAt, expiresAt) : expiresAt;
+    const next = Math.min(...[startsAt, endsAt, expiresAt].filter((time) => time > now));
     const timer = setTimeout(() => setNow(Date.now()), Math.min(next - now, 2147483647));
     return () => clearTimeout(timer);
-  }, [guest, now, startsAt, expiresAt]);
+  }, [guest, now, startsAt, endsAt, expiresAt]);
 
   function handleError(e) {
     const reason = e?.data?.reason;
@@ -217,6 +218,7 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
 
   if (guest && !expired) {
     const canEdit = info.can_edit_profile && canVote;
+    const finished = now >= endsAt;
     return (
       <main className="publicRsvp publicRsvp--guest">
         <header className="guestProfile">
@@ -236,9 +238,9 @@ export default function PublicRsvpPage({ apiGet, apiPost }) {
         }} />}
         {error && <p role="alert">{error}</p>}
         <GameDetailTop game={info.game} when={gameDate.format(new Date(info.game.starts_at))}
-          status={canVote ? "Запланирована" : "Приём отметок закрыт"}
-          myRsvp={current} locked={!canVote} lockedText="Приём отметок закрыт."
-          busy={busy} onRsvp={vote} />
+          status={finished ? "Игра прошла" : canVote ? "Запланирована" : "Приём отметок закрыт"}
+          myRsvp={current} locked={!canVote} lockedText={finished ? "Игра завершена. Отметки закрыты." : "Приём отметок закрыт."}
+          busy={busy} onRsvp={vote} onVideo={(url) => window.open(url, "_blank", "noopener,noreferrer")} />
         {done && <p className="small" role="status">Отметка сохранена.</p>}
         <GuestRoster attending={info.attending} player={info.player} current={current} />
       </main>

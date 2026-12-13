@@ -717,7 +717,7 @@ async function createRsvpLink(tg_id) {
 
     setTokenUrl(url);
     const expiryNote = r?.token?.guest_game_access
-      ? " Действует до 4 часов после окончания игры."
+      ? " Действует 7 дней после окончания игры."
       : "";
 
     try {

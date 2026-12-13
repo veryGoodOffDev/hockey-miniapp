@@ -743,6 +743,21 @@ function cleanUrl(v) {
 }
 
 
+function parseGameVideos(body) {
+  const values = body.video_urls === undefined
+    ? (body.video_url ? [body.video_url] : [])
+    : body.video_urls;
+  if (!Array.isArray(values) || values.length > 10) return null;
+  const urls = values.map(value => typeof value === "string" && value.length <= 2048 ? cleanUrl(value) : null);
+  if (urls.some(url => !url)) return null;
+  return [...new Set(urls)];
+}
+
+function gameVideoUrls(game) {
+  return parseGameVideos({ video_urls: game.video_urls?.length ? game.video_urls : undefined, video_url: game.video_url }) || [];
+}
+
+
 const { getAutoScheduleConfig, ensureAutoScheduledGames } = createAutoScheduleService({
   q, withTransaction, timeZone: process.env.TZ_NAME || "Europe/Moscow",
 });
@@ -786,7 +801,7 @@ function publicBaseUrl() {
   return ""; // если пусто — просто вернём токен, а ссылку соберёшь руками
 }
 
-const guestAccessEndsSql = `${gameEndSql("g")} + INTERVAL '4 hours'`;
+const guestAccessEndsSql = `${gameEndSql("g")} + INTERVAL '168 hours'`;
 const rsvpExpirySql = `CASE WHEN t.guest_game_access
   THEN LEAST(t.expires_at, ${guestAccessEndsSql}) ELSE t.expires_at END`;
 
@@ -905,8 +920,8 @@ async function logBotMessage({
   reply_markup = null,
   meta = null,
   sent_by_tg_id = null,
-}) {
-  await q(
+}, query = q) {
+  await query(
     `INSERT INTO bot_messages(
        chat_id, message_id, kind, text,
        parse_mode, disable_web_page_preview,
@@ -1015,36 +1030,21 @@ function buildDiscussKb(gameId, count) {
   return new InlineKeyboard().url(label, buildDiscussDeepLink(gameId));
 }
 
-// function buildVideoKb(gameId, count, videoUrl) {
-//   const kb = new InlineKeyboard().url("▶️ Смотреть видео", videoUrl);
-
-//   // второй ряд — кнопка обсудить (счётчик)
-//   const discussKb = buildDiscussKb(gameId, count);
-
-//   // InlineKeyboard нельзя "вставить" как есть, поэтому повторяем url:
-//   const label = count > 0 ? `💬 Обсудить (${count})` : "💬 Обсудить";
-//   kb.row().url(label, buildDiscussDeepLink(gameId));
-
-//   return kb;
-// }
-
-function buildVideoKb(gameId, count, videoUrl) {
-  const label = count > 0 ? `💬 Обсудить (${count})` : "💬 Обсудить";
+function buildVideoKb(gameId, count, urls, botUsername) {
   const kb = new InlineKeyboard();
-
-  // 1) Кнопка "скопировать" (если поддерживается)
-  if (typeof kb.copyText === "function") {
-    kb.copyText("📋 Скопировать ссылку", videoUrl).row();
+  if (urls.length === 1 && typeof kb.copyText === "function" && urls[0].length <= 256) {
+    kb.copyText("📋 Скопировать ссылку", urls[0]).row();
   }
-
-  // 2) Кнопка "смотреть"
-  kb.url("▶️ Смотреть видео", videoUrl);
-
-  // 3) Кнопка "обсудить" со счётчиком
-  kb.url(label, buildDiscussDeepLink(gameId));
-
+  urls.forEach((url, index) => {
+    kb.url(urls.length === 1 ? "▶️ Смотреть видео" : `▶️ Смотреть видео ${index + 1}`, url).row();
+  });
+  const label = count > 0 ? `💬 Обсудить (${count})` : "💬 Обсудить";
+  if (botUsername) {
+    kb.url(label, `https://t.me/${botUsername}?startapp=${encodeURIComponent(postgameStartParam(gameId))}`);
+  }
   return kb;
 }
+
 
 
 function buildPostgameText(g) {
@@ -1134,31 +1134,10 @@ async function syncDiscussCountersForGame(gameId) {
     }
   }
 
-  // 2) обновляем video-сообщения
-  const videoRows = await q(
-    `SELECT chat_id, message_id, meta
-     FROM bot_messages
-     WHERE kind='video'
-       AND (meta->>'game_id')::int = $1
-     ORDER BY created_at DESC`,
-    [gameId]
-  );
-
-  for (const r of videoRows.rows || []) {
-    const chatId = Number(r.chat_id);
-    const msgId = Number(r.message_id);
-    const meta = r.meta || {};
-    const videoUrl = String(meta.video_url || "").trim();
-
-    if (!Number.isFinite(chatId) || !Number.isFinite(msgId) || !videoUrl) continue;
-
-    const kb = buildVideoKb(gameId, count, videoUrl);
-
-    try {
-      await bot.api.editMessageReplyMarkup(chatId, msgId, { reply_markup: kb });
-    } catch (e) {
-      console.log("[sync video] edit failed", e?.description || e?.message || e);
-    }
+  try {
+    await syncGameVideoPost(gameId, { preserveLegacy: true });
+  } catch (error) {
+    console.error("[sync video] edit failed:", tgErrText(error));
   }
 
   return { ok: true, count };
@@ -4496,8 +4475,8 @@ app.post("/api/games", async (req, res) => {
   const d = new Date(starts_at);
   if (Number.isNaN(d.getTime())) return res.status(400).json({ ok: false, reason: "bad_starts_at" });
 
-  const vu = cleanUrl(video_url);
-  if (video_url && !vu) return res.status(400).json({ ok: false, reason: "bad_video_url" });
+  const urls = parseGameVideos({ video_url, video_urls: req.body?.video_urls });
+  if (!urls) return res.status(400).json({ ok: false, reason: "bad_video_url" });
 
   const lat = geo_lat === null || geo_lat === "" ? null : Number(geo_lat);
   const lon = geo_lon === null || geo_lon === "" ? null : Number(geo_lon);
@@ -4522,10 +4501,10 @@ if (noticeVal && noticeVal.length > 240) {
 
 
 const ir = await q(
-  `INSERT INTO games(starts_at, location, status, video_url, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes)
-   VALUES($1,$2,'scheduled',$3,$4,$5,$6,$7,$8,$9,$10)
-   RETURNING id, starts_at, location, status, video_url, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes`,
-  [d.toISOString(), String(location || "").trim(), vu, lat, lon, infoVal, noticeVal, postgame_enabled, defaultAutoNoAtIso(d), duration_minutes]
+  `INSERT INTO games(starts_at, location, status, video_url, video_urls, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes)
+   VALUES($1,$2,'scheduled',$3,$4,$5,$6,$7,$8,$9,$10,$11)
+   RETURNING id, starts_at, location, status, video_url, video_urls, geo_lat, geo_lon, info_text, notice_text, postgame_enabled, auto_no_at, duration_minutes`,
+  [d.toISOString(), String(location || "").trim(), urls[0] ?? null, JSON.stringify(urls), lat, lon, infoVal, noticeVal, postgame_enabled, defaultAutoNoAtIso(d), duration_minutes]
 );
 
  
@@ -4587,11 +4566,12 @@ app.patch("/api/games/:id", async (req, res) => {
     sets.push(`status=$${i++}`);
     vals.push(String(b.status));
   }
-  if (b.video_url !== undefined) {
-    const vu = cleanUrl(b.video_url);
-    if (b.video_url && !vu) return res.status(400).json({ ok: false, reason: "bad_video_url" });
-    sets.push(`video_url=$${i++}`);
-    vals.push(vu);
+  const videoChanged = b.video_url !== undefined || b.video_urls !== undefined;
+  if (videoChanged) {
+    const urls = parseGameVideos(b);
+    if (!urls) return res.status(400).json({ ok: false, reason: "bad_video_url" });
+    sets.push(`video_url=$${i++}`, `video_urls=$${i++}::jsonb`);
+    vals.push(urls[0] ?? null, JSON.stringify(urls));
   }
     // ✅ info_text (длинный блок)
   if (b.info_text !== undefined) {
@@ -4641,7 +4621,16 @@ if (hasLat || hasLon) {
   vals.push(id);
 
   const ur = await q(`UPDATE games SET ${sets.join(", ")} WHERE id=$${i} RETURNING *`, vals);
-  res.json({ ok: true, game: ur.rows[0] });
+  let video_sync_failed = false;
+  if (videoChanged && ur.rows[0]) {
+    try {
+      await syncGameVideoPost(id);
+    } catch (error) {
+      video_sync_failed = true;
+      console.error("[video] game saved, post sync failed:", tgErrText(error));
+    }
+  }
+  res.json({ ok: true, game: ur.rows[0], video_sync_failed });
 });
 
 app.post("/api/games/:id/status", async (req, res) => {
@@ -6325,7 +6314,8 @@ app.get("/api/public/rsvp/info", async (req, res) => {
         t.id, t.token, t.game_id, t.tg_id,
         ${rsvpExpirySql} AS expires_at, t.max_uses, t.used_count, t.guest_game_access,
 
-        g.starts_at, g.location, g.status AS game_status, g.video_url,
+        g.starts_at, g.location, g.status AS game_status, g.video_url, g.video_urls,
+        ${gameEndSql("g")} AS ends_at,
 
         p.display_name, p.first_name, p.username, p.position, p.jersey_number,
         p.disabled, p.player_kind,
@@ -6373,7 +6363,10 @@ app.get("/api/public/rsvp/info", async (req, res) => {
       return res.json({
         ok: true,
         guest_game_access: true,
-        game: { id: row.game_id, starts_at: row.starts_at, location: row.location },
+        game: {
+          id: row.game_id, starts_at: row.starts_at, ends_at: row.ends_at,
+          location: row.location, video_urls: gameVideoUrls(row),
+        },
         player: { name: row.guest_name || displayPlayerName(row), position: row.game_position, preferred_position: row.guest_position || row.position, jersey_number: row.jersey_number },
         self_ratings: row.self_ratings,
         can_edit_profile: row.player_kind === "guest" && now < new Date(row.starts_at).getTime(),
@@ -6715,103 +6708,91 @@ app.post("/api/admin/teams/send", async (req, res) => {
   }
 });
 
+async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls, preserveLegacy } = {}) {
+  return withTransaction(async (tx) => {
+    await tx("SELECT pg_advisory_xact_lock(777003, $1::integer)", [gameId]);
+    const { rows: [game] } = await tx(
+      "SELECT starts_at, location, video_url, video_urls FROM games WHERE id=$1", [gameId],
+    );
+    if (!game) return { code: 404, reason: "game_not_found" };
+    const { rows: [previous] } = await tx(
+      `SELECT id, chat_id, message_id, text, meta
+       FROM bot_messages
+       WHERE kind='video' AND meta->>'game_id'=$1 AND deleted_at IS NULL
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [String(gameId)],
+    );
+    if (!previous && !chatId) return { ok: true, skipped: true };
+    const savedUrls = gameVideoUrls(game);
+    const urls = suppliedUrls ?? (preserveLegacy && !savedUrls.length && previous?.meta?.video_url
+      ? gameVideoUrls(previous.meta)
+      : savedUrls);
+    if (!urls.length && chatId) return { code: 400, reason: "video_url_empty" };
+    const { rows: [comments] } = await tx(
+      "SELECT COUNT(*)::int AS count FROM game_comments WHERE game_id=$1", [gameId],
+    );
+    const count = comments.count;
+    const botUsername = process.env.BOT_USERNAME || bot.botInfo?.username;
+    const keyboard = buildVideoKb(gameId, count, urls, botUsername);
+    const markup = replyMarkupToJson(keyboard);
+    const title = urls.length ? "🎬 Видео игры" : "🎬 Записи игры недоступны";
+    const text = `<b>${title}</b>\n📅 <code>${escapeHtml(formatWhenForGame(game.starts_at))}</code>\n📍 <b>${escapeHtml(String(game.location || "—").slice(0, 500))}</b>`;
+    const options = { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: keyboard };
+    const meta = { game_id: gameId, video_urls: urls, comments_count: count };
+    let messageId;
+    if (previous) {
+      messageId = Number(previous.message_id);
+      const unchanged = previous.text === text && previous.meta?.comments_count === count &&
+        JSON.stringify(previous.meta?.video_urls) === JSON.stringify(urls);
+      try {
+        if (!unchanged) await bot.api.editMessageText(Number(previous.chat_id), messageId, text, options);
+      } catch (error) {
+        if (!tgErrText(error).toLowerCase().includes("message is not modified")) throw error;
+      }
+      await tx(
+        "UPDATE bot_messages SET text=$2, parse_mode='HTML', reply_markup=$3::jsonb, meta=$4::jsonb WHERE id=$1",
+        [previous.id, text, JSON.stringify(markup), JSON.stringify(meta)],
+      );
+    } else {
+      const sent = await bot.api.sendMessage(chatId, text, { ...options, disable_notification: silent });
+      messageId = sent.message_id;
+      await logBotMessage({
+        chat_id: chatId, message_id: messageId, kind: "video", text, parse_mode: "HTML",
+        reply_markup: markup, meta, sent_by_tg_id: userId,
+      }, tx);
+    }
+    if (suppliedUrls) {
+      await tx("UPDATE games SET video_url=$2, video_urls=$3::jsonb, updated_at=NOW() WHERE id=$1",
+        [gameId, urls[0] ?? null, JSON.stringify(urls)]);
+    }
+    return { ok: true, message_id: messageId, updated: !!previous };
+  });
+}
+
 // POST /api/admin/games/video/send
 app.post("/api/admin/games/video/send", async (req, res) => {
-  const silent = !!req.body?.silent;
   const user = req.webappUser || requireWebAppAuth(req, res);
-  if (!user) return;
-
-  const admin = await requireAdminAsync(req, res, user);
-  if (!admin) return;
-
-  const game_id = Number(req.body?.game_id);
-  if (!Number.isFinite(game_id) || game_id <= 0) {
+  if (!user || !(await requireAdminAsync(req, res, user))) return;
+  const body = req.body || {};
+  const gameId = Number(body.game_id);
+  if (!Number.isSafeInteger(gameId) || gameId <= 0 || gameId > 2147483647) {
     return res.status(400).json({ ok: false, reason: "bad_game_id" });
   }
-
-  // командный чат
-  const chatIdRaw = await getSetting("notify_chat_id", null);
-  const chatId = chatIdRaw ? Number(String(chatIdRaw).trim()) : null;
-  if (!Number.isFinite(chatId)) {
+  const supplied = body.video_url !== undefined || body.video_urls !== undefined;
+  const suppliedUrls = supplied ? parseGameVideos(body) : undefined;
+  if (supplied && !suppliedUrls) return res.status(400).json({ ok: false, reason: "bad_video_url" });
+  const chatId = Number(await getSetting("notify_chat_id", null));
+  if (!Number.isSafeInteger(chatId) || !chatId) {
     return res.status(400).json({ ok: false, reason: "notify_chat_id_not_set" });
   }
-
-  // игра
-  const gr = await q(`SELECT id, starts_at, location, video_url FROM games WHERE id=$1 LIMIT 1`, [game_id]);
-  const g = gr.rows?.[0];
-  if (!g) return res.status(404).json({ ok: false, reason: "game_not_found" });
-
-  // видео берём либо из body (если админ ещё не сохранил), либо из БД
-  const videoUrl = String(req.body?.video_url || g.video_url || "").trim();
-  if (!videoUrl) return res.status(400).json({ ok: false, reason: "video_url_empty" });
-
-  // кол-во комментариев
-  const cr = await q(`SELECT COUNT(*)::int AS cnt FROM game_comments WHERE game_id=$1`, [game_id]);
-  const cnt = Number(cr.rows?.[0]?.cnt ?? 0);
-
-  // username бота (лучше брать из getMe, чтобы не зависеть от env)
-  let botUsername = String(process.env.BOT_USERNAME || "").trim();
-  if (!botUsername) {
-    try {
-      const meBot = await bot.api.getMe();
-      botUsername = meBot.username || "";
-    } catch {}
-  }
-
-  const appLink = botUsername
-    ? `https://t.me/${botUsername}?startapp=${encodeURIComponent(`game_${game_id}`)}`
-    : null;
-
-  const discussLink = botUsername
-    ? `https://t.me/${botUsername}?startapp=${encodeURIComponent(`game_${game_id}_comments`)}`
-    : null;
-
-  const when = formatWhenForGame(g.starts_at);
-
-  const text =
-    `<b>🎬 Добавлено видео к игре</b>\n` +
-    `📅 <code>${escapeHtml(when)}</code>\n` +
-    `📍 <b>${escapeHtml(g.location || "—")}</b>\n\n` +
-    `Ссылка на видео:\n<pre><code>${escapeHtml(videoUrl)}</code></pre>`;
-
-
-    const kb = new InlineKeyboard();
-
-    // Если твоя версия grammY поддерживает copyText — будет прям кнопка копирования
-    if (typeof kb.copyText === "function") {
-      kb.copyText("📋 Скопировать ссылку", videoUrl).row();
-    }
-
-    kb.url("▶️ Смотреть игру", videoUrl);
-
-    if (discussLink) {
-      kb.url(cnt > 0 ? `💬 Обсудить (${cnt})` : "💬 Обсудить", discussLink);
-    } else if (appLink) {
-      kb.url("🏒 Открыть игру", appLink);
-    }
-
-  const sent = await bot.api.sendMessage(chatId, text, {
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
-    disable_notification: silent,
-    reply_markup: kb,
-  });
-
   try {
-    await logBotMessage({
-      chat_id: chatId,
-      message_id: sent.message_id,
-      kind: "video",
-      text,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      reply_markup: typeof replyMarkupToJson === "function" ? replyMarkupToJson(kb) : null,
-      meta: { game_id, video_url: videoUrl, comments_count: cnt },
-      sent_by_tg_id: user.id,
-    });
-  } catch {}
-
-  return res.json({ ok: true, message_id: sent.message_id });
+    const result = await syncGameVideoPost(gameId, { chatId, silent: !!body.silent, userId: user.id, suppliedUrls });
+    if (result.reason) return res.status(result.code).json({ ok: false, reason: result.reason });
+    return res.json(result);
+  } catch (error) {
+    console.error("[video] publication failed:", tgErrText(error));
+    return res.status(502).json({ ok: false, reason: "video_post_failed" });
+  }
 });
 
 // POST /api/admin/announce/bot-profile

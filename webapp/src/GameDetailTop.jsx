@@ -120,6 +120,7 @@ export default function GameDetailTop({
   const statusText =
     { yes: "Буду", no: "Не буду", maybe: "Не отметился" }[myRsvp] ||
     "Не отметился";
+  const videoUrls = game.video_urls?.length ? game.video_urls : game.video_url ? [game.video_url] : [];
   const hasRoute = game.geo_lat != null && game.geo_lon != null;
   return (
     <div className="gameDetailTop">
@@ -148,7 +149,7 @@ export default function GameDetailTop({
           <DetailIcon name="clock" size={16} />
           <span>{status}</span>
         </div>
-        {(hasRoute || game.video_url) && (
+        {(hasRoute || videoUrls.length > 0) && (
           <div className="gameDetailHero__links">
             {hasRoute && (
               <button
@@ -161,17 +162,18 @@ export default function GameDetailTop({
                 <DetailIcon name="chevron" size={18} />
               </button>
             )}
-            {game.video_url && (
+            {videoUrls.map((url, index) => (
               <button
                 type="button"
                 className="gameDetailLink"
-                onClick={onVideo}
+                key={url}
+                onClick={() => onVideo(url)}
               >
                 <DetailIcon name="video" />
-                <span>Видео игры</span>
+                <span>{videoUrls.length === 1 ? "Смотреть видео" : `Смотреть видео ${index + 1}`}</span>
                 <DetailIcon name="chevron" size={18} />
               </button>
-            )}
+            ))}
           </div>
         )}
         <button

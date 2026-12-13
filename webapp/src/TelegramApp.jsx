@@ -3530,7 +3530,7 @@ function openYandexRoute(lat, lon) {
                         busy={opBusy}
                         onSettings={() => openGameSheet(game)}
                         onRoute={() => openYandexRoute(game.geo_lat, game.geo_lon)}
-                        onVideo={() => (tg?.openLink ? tg.openLink(game.video_url) : window.open(game.video_url, "_blank"))}
+                        onVideo={(url) => (tg?.openLink ? tg.openLink(url) : window.open(url, "_blank", "noopener,noreferrer"))}
                         onRsvp={rsvp}
                       />
                       {game.best_player_tg_id != null && !rsvps.some(p => String(p.tg_id) === String(game.best_player_tg_id)) && <div className="matchAwardArchive">

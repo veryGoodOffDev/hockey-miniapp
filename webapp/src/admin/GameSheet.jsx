@@ -221,7 +221,7 @@ export default function GameSheet({
       location: game.location || "",
       date: dt.date,
       time: dt.time,
-      video_url: game.video_url || "",
+      video_urls: game.video_urls?.length ? [...game.video_urls] : [game.video_url || ""],
       geo_lat: game.geo_lat == null ? "" : String(game.geo_lat),
       geo_lon: game.geo_lon == null ? "" : String(game.geo_lon),
       geo_address: game.geo_address || "",
@@ -281,19 +281,22 @@ export default function GameSheet({
   async function sendVideoNotify() {
     if (!gameDraft?.id) return;
 
-    const videoUrl = String(gameDraft.video_url || "").trim();
-    if (!videoUrl) return notify("Ссылка на видео пустая");
+    const videoUrls = gameDraft.video_urls.map((url) => url.trim()).filter(Boolean);
+    if (!videoUrls.length) return notify("Добавьте ссылку на видео");
 
+    let updated = false;
     const ok = await runOp("send video notify", async () => {
       const r = await apiPost("/api/admin/games/video/send", {
         game_id: gameDraft.id,
-        video_url: videoUrl,
+        video_urls: videoUrls,
         silent: !!videoNotifySilent,
       });
       if (!r?.ok) throw new Error(r?.reason || "video_send_failed");
+      updated = r.updated;
+      await onReload?.(gameDraft.id);
     });
 
-    if (ok) notify("✅ Отправлено в чат");
+    if (ok) notify(updated ? "✅ Сообщение в чате обновлено" : "✅ Отправлено в чат");
   }
 
   async function savePostgameSettings() {
@@ -585,7 +588,7 @@ export default function GameSheet({
 
       setTokenUrl(url);
       const expiryNote = r?.token?.guest_game_access
-        ? " Действует до 4 часов после окончания игры."
+        ? " Действует 7 дней после окончания игры."
         : "";
 
       try {
@@ -851,6 +854,7 @@ export default function GameSheet({
     const info = String(infoText || "").trim();
     if (notice.length > 240)
       return notify("Короткое объявление должно быть до 240 символов");
+    let videoSyncFailed = false;
     const saved = await runOp("save game", async () => {
       const starts_at = toIsoFromLocal(gameDraft.date, gameDraft.time);
 
@@ -879,7 +883,8 @@ export default function GameSheet({
         duration_minutes: duration,
         location: gameDraft.location,
         status: gameDraft.status,
-        video_url: gameDraft.video_url || "",
+        video_urls: gameDraft.video_urls.map((url) => url.trim()).filter(Boolean),
+        video_url: gameDraft.video_urls.find((url) => url.trim())?.trim() || "",
         notice_text: notice,
         info_text: info,
         geo_lat,
@@ -890,6 +895,7 @@ export default function GameSheet({
           ? await apiPost("/api/games", payload)
           : await apiPatch(`/api/games/${gameDraft.id}`, payload);
       const savedId = result.game?.id ?? gameDraft.id;
+      videoSyncFailed = result.video_sync_failed;
       await onReload?.(savedId);
       await onChanged?.({
         action: "keep_open",
@@ -899,7 +905,7 @@ export default function GameSheet({
     });
 
     if (saved) {
-      notify("✅ Игра сохранена");
+      notify(videoSyncFailed ? "Игра сохранена. Сообщение с видео в Telegram не обновилось." : "✅ Игра сохранена");
       close();
     }
   }
@@ -1273,31 +1279,39 @@ export default function GameSheet({
                   <span>
                     Видео игры
                     <small>
-                      {gameDraft.video_url
-                        ? "Ссылка добавлена"
-                        : "Добавить запись и отправить её в чат"}
+                      Добавить записи и обновить сообщение в чате
                     </small>
                   </span>
                 </summary>
                 <div className="gsDisclosure__body">
-                  <label className="gsField">
-                    Ссылка на видео
-                    <input
-                      className="input"
-                      type="url"
-                      value={gameDraft.video_url}
-                      placeholder="https://www.youtube.com/watch?v=…"
-                      onChange={(e) =>
-                        setGameDraft((d) => ({
-                          ...d,
-                          video_url: e.target.value,
-                        }))
-                      }
-                    />
-                    <small className="gsField__hint">
-                      Чтобы убрать видео, очистите ссылку и сохраните игру.
-                    </small>
-                  </label>
+                  {gameDraft.video_urls.map((url, index) => (
+                    <div className="gsVideoRow" key={index}>
+                      <label className="gsField">
+                        {gameDraft.video_urls.length === 1 ? "Ссылка на видео" : `Ссылка на видео ${index + 1}`}
+                        <input
+                          className="input"
+                          type="url"
+                          value={url}
+                          placeholder="https://www.youtube.com/watch?v=…"
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setGameDraft((draft) => ({
+                              ...draft, video_urls: draft.video_urls.map((item, i) => i === index ? value : item),
+                            }));
+                          }}
+                        />
+                      </label>
+                      {gameDraft.video_urls.length > 1 && <button className="btn secondary" type="button"
+                        onClick={() => setGameDraft((draft) => ({
+                          ...draft, video_urls: draft.video_urls.filter((_, i) => i !== index),
+                        }))}
+                        aria-label={`Убрать ссылку на видео ${index + 1}`}>Убрать</button>}
+                    </div>
+                  ))}
+                  <button className="btn secondary" type="button" disabled={gameDraft.video_urls.length >= 10}
+                    onClick={() => setGameDraft((draft) => ({ ...draft, video_urls: [...draft.video_urls, ""] }))}>
+                    Добавить ещё видео
+                  </button>
                   <label className="gsCheck">
                     <input
                       type="checkbox"
@@ -1310,7 +1324,7 @@ export default function GameSheet({
                     className="btn secondary"
                     type="button"
                     onClick={sendVideoNotify}
-                    disabled={creating || opBusy || !gameDraft.video_url.trim()}
+                    disabled={creating || opBusy || !gameDraft.video_urls.some((url) => url.trim())}
                   >
                     Отправить видео в чат
                   </button>

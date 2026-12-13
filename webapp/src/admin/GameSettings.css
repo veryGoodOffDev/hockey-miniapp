@@ -778,3 +778,12 @@
 .gsField .input {
   font-family: inherit;
 }
+
+.gsVideoRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.gsVideoRow .gsField { margin: 0; }
+.gsVideoRow .btn { min-height: 44px; }
