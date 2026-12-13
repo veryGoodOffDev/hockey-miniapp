@@ -354,6 +354,7 @@ const appFeatures = createAppFeatures({
   q,
   authenticate: (req, res) => req.webappUser || requireWebAppAuth(req, res),
   authorizeAdmin: requireAdminAsync,
+  onGameCommentsUpdate: syncPublishedVideoDiscussions,
 });
 app.use(appFeatures.middleware);
 app.get("/api/features", appFeatures.read);
@@ -6726,6 +6727,22 @@ app.post("/api/admin/teams/send", async (req, res) => {
   }
 });
 
+async function syncPublishedVideoDiscussions() {
+  const { rows } = await q(
+    `SELECT DISTINCT g.id
+     FROM bot_messages m JOIN games g ON m.meta->>'game_id'=g.id::text
+     WHERE m.kind='video' AND m.deleted_at IS NULL
+     ORDER BY g.id DESC`,
+  );
+  for (const { id } of rows) {
+    try {
+      await syncGameVideoPost(id, { preserveLegacy: true });
+    } catch (error) {
+      console.error("[video] discussion sync failed:", id, tgErrText(error));
+    }
+  }
+}
+
 async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls, suppliedTitles, preserveLegacy } = {}) {
   return withTransaction(async (tx) => {
     await tx("SELECT pg_advisory_xact_lock(777003, $1::integer)", [gameId]);
@@ -6746,11 +6763,15 @@ async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls,
       ? gameVideoUrls(previous.meta)
       : savedUrls);
     if (!urls.length && chatId) return { code: 400, reason: "video_url_empty" };
-    const { rows: [comments] } = await tx(
-      "SELECT COUNT(*)::int AS count FROM game_comments WHERE game_id=$1", [gameId],
-    );
-    const count = comments.count;
-    const botUsername = process.env.BOT_USERNAME || bot.botInfo?.username;
+    const discussionEnabled = await appFeatures.enabled("game_comments", tx);
+    let count = 0;
+    if (discussionEnabled) {
+      const { rows: [comments] } = await tx(
+        "SELECT COUNT(*)::int AS count FROM game_comments WHERE game_id=$1", [gameId],
+      );
+      count = comments.count;
+    }
+    const botUsername = discussionEnabled ? (process.env.BOT_USERNAME || bot.botInfo?.username) : null;
     const keyboard = buildVideoKb(gameId, count, urls, botUsername);
     const markup = replyMarkupToJson(keyboard);
     const title = urls.length ? "🎬 Видео игры" : "🎬 Записи игры недоступны";
@@ -6770,11 +6791,12 @@ async function syncGameVideoPost(gameId, { chatId, silent, userId, suppliedUrls,
     });
     const text = [header, ...links].join("\n\n");
     const options = { parse_mode: "HTML", disable_web_page_preview: true, reply_markup: keyboard };
-    const meta = { game_id: gameId, video_urls: urls, comments_count: count };
+    const meta = { game_id: gameId, video_urls: urls, comments_count: count, discussion_enabled: discussionEnabled };
     let messageId;
     if (previous) {
       messageId = Number(previous.message_id);
       const unchanged = previous.text === text && previous.meta?.comments_count === count &&
+        previous.meta?.discussion_enabled === discussionEnabled &&
         JSON.stringify(previous.meta?.video_urls) === JSON.stringify(urls);
       try {
         if (!unchanged) await bot.api.editMessageText(Number(previous.chat_id), messageId, text, options);
@@ -8832,3 +8854,6 @@ if (!isSmoke && SUPPORT_TOKEN && SUPPORT_TOKEN === process.env.BOT_TOKEN) {
 }
 
 if (!isSmoke) startAutoScheduleWorker({ ensure: ensureAutoScheduledGames });
+
+if (!isSmoke) syncPublishedVideoDiscussions().catch((error) =>
+  console.error("[video] discussion startup sync failed:", tgErrText(error)));

@@ -45,10 +45,11 @@ export function createAppFeatures({
   q,
   authenticate,
   authorizeAdmin,
+  onGameCommentsUpdate,
   logger = console,
 }) {
-  const get = async () => {
-    const result = await q("SELECT value FROM settings WHERE key=$1", [
+  const get = async (query = q) => {
+    const result = await query("SELECT value FROM settings WHERE key=$1", [
       APP_FEATURES_KEY,
     ]);
     return normalizeAppFeatures(result.rows[0]?.value);
@@ -66,7 +67,7 @@ export function createAppFeatures({
   };
   return {
     get,
-    enabled: async (feature) => (await get())[feature] === true,
+    enabled: async (feature, query) => (await get(query))[feature] === true,
     read: route(async (req, res) =>
       res.json({ ok: true, features: await get() }),
     ),
@@ -97,6 +98,11 @@ export function createAppFeatures({
         ok: true,
         features: normalizeAppFeatures(result.rows[0]?.value),
       });
+      if (Object.hasOwn(patch, "game_comments") && onGameCommentsUpdate) {
+        Promise.resolve().then(onGameCommentsUpdate).catch((error) =>
+          logger.error("[video] discussion sync failed:", error.message),
+        );
+      }
     }),
     middleware: async (req, res, next) => {
       const feature = featureForRequest(req.path, req.method);
