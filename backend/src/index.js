@@ -1,3 +1,4 @@
+import { guestInviteUrl, miniAppOrigin } from "./miniAppUrl.js";
 import { REMINDER_PARSE_MODE, formatGameReminder, loadReminderPlayers, syncGameReminders } from "./gameReminder.js";
 import { parseGameDuration, gameEndSql } from "./gameDuration.js";
 import { createMatchAwardHandler } from "./matchAward.js";
@@ -298,7 +299,7 @@ const allowed = rawAllowed
   .map((s) => normalizeOrigin(s))
   .filter(Boolean);
 
-const allowedSet = new Set(allowed);
+const allowedSet = new Set([...allowed, miniAppOrigin()]);
 
 app.use(
   cors({
@@ -801,15 +802,6 @@ async function getSetting(key, def = null) {
 function makeToken() {
   // 32 байта => длинный безопасный токен
   return crypto.randomBytes(32).toString("base64url");
-}
-
-function publicBaseUrl() {
-
-  const a = String(process.env.PUBLIC_WEB_URL || "").trim();
-  if (a) return a.replace(/\/+$/, "");
-  const b = String(process.env.WEB_APP_URL || "").trim();
-  if (b) return b.replace(/\/+$/, "");
-  return ""; // если пусто — просто вернём токен, а ссылку соберёшь руками
 }
 
 const guestAccessEndsSql = `${gameEndSql("g")} + INTERVAL '168 hours'`;
@@ -6583,8 +6575,7 @@ app.post("/api/admin/rsvp-tokens", async (req, res) => {
     });
     if (result.reason) return res.status(400).json({ ok: false, reason: result.reason });
 
-    const base = publicBaseUrl();
-    const url = base ? `${base}/?rsvp=${encodeURIComponent(result.token.token)}` : null;
+    const url = guestInviteUrl(result.token.token);
     res.json({ ok: true, token: result.token, url });
   } catch (e) {
     console.error("rsvp-tokens failed:", e);
@@ -6623,10 +6614,9 @@ app.get("/api/admin/rsvp-tokens", async (req, res) => {
     params
   );
 
-  const base = publicBaseUrl();
   const tokens = r.rows.map((x) => ({
     ...x,
-    url: base ? `${base}/?rsvp=${encodeURIComponent(x.token)}` : null,
+    url: guestInviteUrl(x.token),
     player_name: displayPlayerName(x),
   }));
 

@@ -1,5 +1,6 @@
 import { Bot, InlineKeyboard, session } from "grammy";
 import { q } from "./db.js";
+import { miniAppOrigin } from "./miniAppUrl.js";
 
 function adminIds() {
   return (process.env.ADMIN_IDS || "")
@@ -62,16 +63,16 @@ export function createBot({ onGroupUpdate } = {}) {
 
 
   // ---------------- UI keyboards ----------------
-  function addOpenAppButton(keyboard, botUsername) {
-    return keyboard.url("🏒 Открыть мини-приложение", `https://t.me/${botUsername}?startapp=home`);
+  function addOpenAppButton(keyboard) {
+    return keyboard.webApp("🏒 Открыть мини-приложение", `${miniAppOrigin()}/`);
   }
 
-  function mainMenuKb(botUsername) {
+  function mainMenuKb() {
     const kb = new InlineKeyboard()
       .text("👤 Профиль", "m:profile")
       .row();
 
-    addOpenAppButton(kb, botUsername).row();
+    addOpenAppButton(kb).row();
 
     kb.text("ℹ️ Помощь", "m:help").row()
       .text("🔄 Перезапустить", "m:home").row()
@@ -80,7 +81,7 @@ export function createBot({ onGroupUpdate } = {}) {
     return kb;
   }
 
-  function profileKb(botUsername) {
+  function profileKb() {
     const kb = new InlineKeyboard()
       .text("📸 Установить аватар", "p:avatar_set")
       .row()
@@ -90,7 +91,7 @@ export function createBot({ onGroupUpdate } = {}) {
       .row()
       .text("⬅️ Меню", "m:home");
 
-    return addOpenAppButton(kb.row(), botUsername);
+    return addOpenAppButton(kb.row());
   }
 
   function cancelKb(back = "m:profile") {
@@ -216,7 +217,7 @@ export function createBot({ onGroupUpdate } = {}) {
       `• Мини-приложение — игры и отметки\n\n` +
       `Нажми кнопку ниже 👇`;
 
-    return showScreen(ctx, { text, kb: mainMenuKb(ctx.me.username) });
+    return showScreen(ctx, { text, kb: mainMenuKb() });
   }
 
   async function sendHelp(ctx) {
@@ -262,11 +263,11 @@ export function createBot({ onGroupUpdate } = {}) {
 
     // Если есть медиа — показываем “миниатюру” фото + caption
     if (media) {
-      return showScreen(ctx, { photo_media: media, caption, kb: profileKb(ctx.me.username) });
+      return showScreen(ctx, { photo_media: media, caption, kb: profileKb() });
     }
 
     // Если аватара нет — обычный текстовый экран
-    return showScreen(ctx, { text: caption, kb: profileKb(ctx.me.username) });
+    return showScreen(ctx, { text: caption, kb: profileKb() });
   }
 
   // ---------------- Telegram menu/commands ----------------
@@ -308,7 +309,7 @@ export function createBot({ onGroupUpdate } = {}) {
     await markPmStarted(ctx.from);
     ctx.session.mode = null;
 
-    const kb = addOpenAppButton(new InlineKeyboard(), ctx.me.username)
+    const kb = addOpenAppButton(new InlineKeyboard())
       .row()
       .text("⬅️ Меню", "m:home");
 
